@@ -1,0 +1,14 @@
+{
+  "name": "aerosound-gaming-studio",
+  "version": "1.0.0",
+  "description": "Ultra-Low Latency 3D Spatial Audio & Headphone Tuning Studio for Gaming",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron ."
+  },
+  "author": "Antigravity",
+  "license": "MIT",
+  "devDependencies": {
+    "electron": "^45.2.2"
+  }
+}

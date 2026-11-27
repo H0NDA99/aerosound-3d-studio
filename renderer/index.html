@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AeroSound 3D Studio</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+  <!-- Top Navigation Bar -->
+  <header>
+    <div class="logo-group">
+      <div class="logo-badge">DTS 3D</div>
+      <div class="logo-title">AEROSOUND GAMING STUDIO</div>
+    </div>
+
+    <div class="header-center">
+      <select id="headphoneSelect" class="device-picker">
+        <option value="hyperx_stinger" selected>🎧 HyperX Cloud Stinger (Tuned & Compensated)</option>
+        <option value="hyperx_cloud2">🎧 HyperX Cloud II / Core</option>
+        <option value="dt_770">🎧 Beyerdynamic DT 770 PRO</option>
+        <option value="flat">🎧 Generic Flat Reference</option>
+      </select>
+    </div>
+
+    <div class="status-pill">
+      <div class="status-dot"></div>
+      <span>48 kHz HRTF ACTIVE</span>
+    </div>
+  </header>
+
+  <!-- Main Content Layout -->
+  <div class="main-container">
+
+    <!-- Left: 3D Tactical Spatial Radar -->
+    <div class="card">
+      <div class="card-title">
+        <span>3D SPATIAL TACTICAL RADAR</span>
+        <span style="font-size: 11px; color: var(--text-muted);">DRAG BEACON</span>
+      </div>
+
+      <div class="radar-wrapper">
+        <canvas id="radarCanvas" width="340" height="340"></canvas>
+      </div>
+
+      <div class="coord-box">
+        <span>AZIMUTH: <b id="valAzimuth" style="color:var(--accent-cyan)">0°</b></span>
+        <span>ELEVATION: <b id="valElev" style="color:var(--accent-cyan)">0°</b></span>
+        <span>DISTANCE: <b id="valDist" style="color:var(--accent-cyan)">1.5m</b></span>
+        <span>PINNA CUE: <b id="valPinna" style="color:var(--accent-green)">FRONT</b></span>
+      </div>
+
+      <!-- Anatomical Head Size & ITD Calibration -->
+      <div style="margin-top: 10px; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--border-color);">
+        <div style="display:flex; justify-content:space-between; font-size:11px; margin-bottom:4px;">
+          <span>👤 Head Size Calibration (ITD Delay)</span>
+          <span id="valHeadSize" style="color:var(--accent-cyan)">Medium (16 cm)</span>
+        </div>
+        <input type="range" id="sliderHeadSize" min="0.75" max="1.35" step="0.05" value="1.0">
+      </div>
+
+      <div class="radar-controls">
+        <button id="btnAutoRotate" class="btn">🔄 Auto-Orbit 360°</button>
+        <button id="btn71Test" class="btn">🔊 7.1 Speaker Test</button>
+        <button id="btnResetSpatial" class="btn">🎯 Center Front</button>
+      </div>
+
+      <!-- Live Activation & Testing Controls -->
+      <div style="margin-top: 12px; display:flex; flex-direction: column; gap: 8px;">
+        <button id="btnLiveCapture" class="btn btn-primary" style="padding: 12px; font-size: 13px; background: linear-gradient(135deg, #00f2fe 0%, #00ffaa 100%);">
+          <span>⚡ ACTIVATE LIVE GAME AUDIO (SYSTEM-WIDE)</span>
+        </button>
+
+        <div style="display:flex; gap: 8px;">
+          <button id="btnPlayTest" class="btn" style="flex:2;">
+            <span>▶ Tactical Footstep Test</span>
+          </button>
+          <button id="btnExportApo" class="btn" style="flex:1;" title="Export profile to Windows Audio Engine (APO)">
+            <span>💾 Export APO</span>
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Right Panel: Tactical Enhancements & Audio Processing -->
+    <div class="right-panel">
+
+      <!-- Tactical Modes -->
+      <div class="card">
+        <div class="card-title">TACTICAL SOUND PROFILES</div>
+        <div class="modes-grid">
+          <div class="mode-btn active" data-mode="tactical_fps">
+            <div class="icon">🎯</div>
+            <div class="title">Competitive FPS</div>
+            <div class="desc">Footsteps & Pin-Pulls</div>
+          </div>
+          <div class="mode-btn" data-mode="cinematic_immersion">
+            <div class="icon">🎬</div>
+            <div class="title">Cinematic 3D</div>
+            <div class="desc">Wide Soundstage</div>
+          </div>
+          <div class="mode-btn" data-mode="bass_boost">
+            <div class="icon">⚡</div>
+            <div class="title">Bass Impact</div>
+            <div class="desc">Deep Sub-Bass</div>
+          </div>
+          <div class="mode-btn" data-mode="audiophile_flat">
+            <div class="icon">🎼</div>
+            <div class="title">Harman Flat</div>
+            <div class="desc">Studio Reference</div>
+          </div>
+        </div>
+
+        <!-- HyperX Cloud Stinger Active Tuning Specs -->
+        <div class="calibration-banner">
+          <div class="badge">ACTIVE CALIBRATION</div>
+          <div class="text">
+            <b>HyperX Cloud Stinger:</b> Compensating 6.0kHz treble sibilance (-4.5dB) • Taming 280Hz muddy bass boom (-3.5dB) • Air Soundstage (+3dB at 11kHz).
+          </div>
+        </div>
+      </div>
+
+      <!-- Tactical Sliders & EQ -->
+      <div class="card" style="flex: 1;">
+        <div class="card-title">TACTICAL AUDIO ENHANCEMENTS</div>
+
+        <div class="enhancements-grid">
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>👟 Footstep Clarity (1.8 - 3.8 kHz)</span>
+              <span class="slider-val" id="valFootsteps">+8.5 dB</span>
+            </div>
+            <input type="range" id="sliderFootsteps" min="0" max="15" step="0.5" value="8.5">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>🔊 Deep Sub-Bass Punch (65 Hz)</span>
+              <span class="slider-val" id="valSubBass">+3.5 dB</span>
+            </div>
+            <input type="range" id="sliderSubBass" min="-5" max="12" step="0.5" value="3.5">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>🧹 Mud Cut & Boxiness (280 Hz)</span>
+              <span class="slider-val" id="valMudCut">-4.0 dB</span>
+            </div>
+            <input type="range" id="sliderMudCut" min="-8" max="2" step="0.5" value="-4.0">
+          </div>
+
+          <div class="slider-group">
+            <div class="slider-header">
+              <span>🌐 Soundstage Air & Elevation (11 kHz)</span>
+              <span class="slider-val" id="valTrebleAir">+4.0 dB</span>
+            </div>
+            <input type="range" id="sliderTrebleAir" min="-3" max="10" step="0.5" value="4.0">
+          </div>
+        </div>
+
+        <div class="card-title" style="margin-top: 14px;">
+          <span>REAL-TIME 48kHz SPECTRUM VISUALIZER</span>
+          <span style="font-size: 10px; color: var(--accent-green);">PEAK LIMITER ARMED</span>
+        </div>
+        <canvas id="visualizerCanvas" width="600" height="90"></canvas>
+      </div>
+
+    </div>
+  </div>
+
+  <script src="audio-engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

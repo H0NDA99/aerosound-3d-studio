@@ -1,0 +1,11 @@
+# Node / Electron dependencies & build outputs
+node_modules/
+dist/
+
+# Compiled native binaries
+*.exe
+*.pdb
+
+# OS & editor files
+.DS_Store
+Thumbs.db
