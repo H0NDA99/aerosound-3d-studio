@@ -19,12 +19,12 @@ class AeroSoundEngine {
     this.limiterNode = null;
 
     // DSP Filter Values (in dB)
-    this.footstepGain = 5.0;
-    this.subBassGain = 2.5;
-    this.mudCutGain = -3.5;
+    this.footstepGain = 5.5;
+    this.subBassGain = 1.5;
+    this.mudCutGain = -2.5;
     this.trebleAirGain = 3.0;
-    this.harmanTameGain = -4.5;
-    this.harmanTameFreq = 6000;
+    this.harmanTameGain = -1.5;
+    this.harmanTameFreq = 6500;
 
     // WebAudio Biquads
     this.filterSubBass = null;
@@ -36,7 +36,7 @@ class AeroSoundEngine {
     this.filterFrontalPresence = null;
 
     // State
-    this.selectedProfile = 'hyperx_stinger';
+    this.selectedProfile = 'universal_balanced';
     this.currentMode = 'tactical_fps';
     this.headCircumference = 1.0;
 
@@ -257,22 +257,26 @@ class AeroSoundEngine {
   setHeadphoneProfile(profile) {
     this.selectedProfile = profile;
 
-    if (profile === 'hyperx_stinger') {
-      this.harmanTameGain = -4.5;
-      this.harmanTameFreq = 6000;
-      this.mudCutGain = -3.5;
-    } else if (profile === 'hyperx_cloud2') {
-      this.harmanTameGain = -3.0;
-      this.harmanTameFreq = 7500;
-      this.mudCutGain = -2.0;
-    } else if (profile === 'dt_770') {
-      this.harmanTameGain = -6.0;
-      this.harmanTameFreq = 8500;
-      this.mudCutGain = -1.0;
-    } else {
-      this.harmanTameGain = 0.0;
-      this.mudCutGain = 0.0;
-    }
+    const map = {
+      universal_balanced: { g: -1.5, f: 6500, m: -2.5 },
+      universal_closed:   { g: -2.5, f: 6200, m: -3.5 },
+      universal_open:     { g: -1.0, f: 7000, m: -1.5 },
+      universal_iem:      { g: -2.5, f: 4800, m: -2.0 },
+      universal_bt:       { g: -1.5, f: 6000, m: -4.0 },
+      hyperx_stinger:     { g: -4.5, f: 6000, m: -3.5 },
+      hyperx_cloud2:      { g: -3.0, f: 7500, m: -2.0 },
+      logitech_gpro:      { g: -2.5, f: 4500, m: -2.5 },
+      razer_blackshark:   { g: -3.5, f: 5800, m: -4.0 },
+      steelseries_arctis: { g: -2.0, f: 7000, m: -2.0 },
+      dt_770:             { g: -6.0, f: 8500, m: -1.0 },
+      sennheiser_hd:      { g: -1.5, f: 4800, m: -1.0 },
+      ath_m50x:           { g: -3.5, f: 9000, m: -3.0 },
+      flat:               { g:  0.0, f: 6000, m:  0.0 }
+    };
+    const cfg = map[profile] || map.flat;
+    this.harmanTameGain = cfg.g;
+    this.harmanTameFreq = cfg.f;
+    this.mudCutGain = cfg.m;
 
     if (this.isInitialized) {
       this.filterHarmanTame.gain.value = this.harmanTameGain;

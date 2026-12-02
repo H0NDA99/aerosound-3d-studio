@@ -63,22 +63,14 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function updateCalibrationBanner() {
-    const profile = headphoneSelect.value;
+    const profileLabel = headphoneSelect.options[headphoneSelect.selectedIndex].text.replace('🎧 ', '');
     const mode = engine.currentMode;
     let modeLabel = 'Competitive FPS (Footsteps Focus)';
     if (mode === 'cinematic_immersion') modeLabel = 'Cinematic 3D (Wide Soundstage)';
     else if (mode === 'bass_boost') modeLabel = 'Bass Impact (Deep 65Hz Punch)';
     else if (mode === 'audiophile_flat') modeLabel = 'Harman Flat (Studio Reference)';
 
-    if (profile === 'hyperx_stinger') {
-      calibrationText.innerHTML = `<b>HyperX Cloud Stinger [${modeLabel}]:</b> Compensating 6.0kHz treble sibilance (-4.5dB) • Taming 280Hz muddy bass boom (${formatDb(engine.mudCutGain)}) • Air Soundstage (${formatDb(engine.trebleAirGain)} at 11kHz).`;
-    } else if (profile === 'hyperx_cloud2') {
-      calibrationText.innerHTML = `<b>HyperX Cloud II [${modeLabel}]:</b> Compensating 7.5kHz treble peak (-3.0dB) • Low-mid clarity (${formatDb(engine.mudCutGain)}) • Air Soundstage (${formatDb(engine.trebleAirGain)}).`;
-    } else if (profile === 'dt_770') {
-      calibrationText.innerHTML = `<b>Beyerdynamic DT 770 PRO [${modeLabel}]:</b> Taming 8.5kHz Beyer-peak (-6.0dB) • Sub-bass extension (${formatDb(engine.subBassGain)}).`;
-    } else {
-      calibrationText.innerHTML = `<b>Generic Reference [${modeLabel}]:</b> Direct uncompensated EQ curve active.`;
-    }
+    calibrationText.innerHTML = `<b>${profileLabel} [${modeLabel}]:</b> Sibilance Tame (${formatDb(engine.harmanTameGain)} @ ${(engine.harmanTameFreq/1000).toFixed(1)}kHz) • Mud Cut (${formatDb(engine.mudCutGain)} @ 280Hz) • Air (${formatDb(engine.trebleAirGain)} @ 11kHz).`;
   }
 
   // Draw 3D Tactical Radar

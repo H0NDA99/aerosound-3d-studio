@@ -22,6 +22,30 @@ namespace AeroSound
         public ushort cbSize;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct PROPVARIANT
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr pwszVal;
+    }
+
+    [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore
+    {
+        int GetCount(out uint cProps);
+        int GetAt(uint iProp, out PROPERTYKEY pkey);
+        int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        int SetValue(ref PROPERTYKEY key, ref PROPVARIANT propvar);
+        int Commit();
+    }
+
     [Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IPolicyConfig
     {
@@ -46,7 +70,7 @@ namespace AeroSound
     interface IMMDevice
     {
         int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [Out, MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
-        int OpenPropertyStore(int stgmAccess, out IntPtr ppProperties);
+        int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
         int GetId([Out, MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
         int GetState(out int pdwState);
     }
@@ -112,7 +136,7 @@ namespace AeroSound
 
         public void SetPeaking(double fs, double freq, double q, double gainDb)
         {
-            if (Math.Abs(gainDb) < 0.05)
+            if (Math.Abs(gainDb) < 0.05 || freq >= fs * 0.48)
             {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
                 return;
@@ -155,7 +179,7 @@ namespace AeroSound
 
         public void SetHighShelf(double fs, double freq, double gainDb)
         {
-            if (Math.Abs(gainDb) < 0.05)
+            if (Math.Abs(gainDb) < 0.05 || freq >= fs * 0.48)
             {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
                 return;
@@ -210,33 +234,35 @@ namespace AeroSound
 
     public class Program
     {
-        [DllImport("winmm.dll")]
-        private static extern uint timeBeginPeriod(uint uPeriod);
+        [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint uPeriod);
+        [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint uPeriod);
+        [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PROPVARIANT pvar);
+        [DllImport("avrt.dll", CharSet = CharSet.Unicode)] private static extern IntPtr AvSetMmThreadCharacteristicsW(string taskName, out uint taskIndex);
+        [DllImport("avrt.dll")] private static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
 
-        [DllImport("winmm.dll")]
-        private static extern uint timeEndPeriod(uint uPeriod);
-
-        private static string FxSoundId = "{0.0.0.00000000}.{b6ee47a7-9107-4fde-ac9e-3e84ef6881be}";
-        private static string HeadphonesId = "{0.0.0.00000000}.{f17570b9-cf47-4071-8b51-8fc08916df2d}";
+        private static string VirtualCaptureId = "{0.0.0.00000000}.{b6ee47a7-9107-4fde-ac9e-3e84ef6881be}";
+        private static string OutputDeviceId = "{0.0.0.00000000}.{f17570b9-cf47-4071-8b51-8fc08916df2d}";
 
         private static volatile bool isRunning = true;
         private static volatile bool isProcessingActive = false;
+        private static volatile float measuredLatencyMs = 0.0f;
 
         // Studio-Tuned DSP Parameters (in dB)
-        private static volatile float gainFootsteps = 5.0f;
-        private static volatile float gainSubBass = 2.5f;
-        private static volatile float gainMudCut = -3.5f;
+        private static volatile float gainFootsteps = 5.5f;
+        private static volatile float gainSubBass = 1.5f;
+        private static volatile float gainMudCut = -2.5f;
         private static volatile float gainTrebleAir = 3.0f;
-        private static volatile float gainHarmanTame = -4.5f;
-        private static volatile float freqHarmanTame = 6000.0f;
-        private static volatile float autoPreampLinear = 0.65f;
+        private static volatile float gainHarmanTame = -1.5f;
+        private static volatile float freqHarmanTame = 6500.0f;
+        private static volatile float qHarmanTame = 2.0f;
+        private static volatile float autoPreampLinear = 0.72f;
 
         private static volatile float posX = 0.0f;
         private static volatile float posY = 0.0f;
         private static volatile float posZ = -1.5f;
         private static volatile float headSize = 1.0f;
         private static volatile string currentMode = "tactical_fps";
-        private static volatile string currentProfile = "hyperx_stinger";
+        private static volatile string currentProfile = "universal_balanced";
 
         // Filters
         private static BiquadFilter fltDcBlocker = new BiquadFilter();
@@ -247,36 +273,106 @@ namespace AeroSound
         private static BiquadFilter fltTrebleAir = new BiquadFilter();
         private static BiquadFilter fltPinna = new BiquadFilter();
 
-        // Spectrum Bars (32 bands)
         private static int[] spectrumBands = new int[32];
         private static object filterLock = new object();
 
+        private static string GetDeviceFriendlyName(IMMDevice dev)
+        {
+            try
+            {
+                IPropertyStore store;
+                if (dev.OpenPropertyStore(0, out store) == 0 && store != null)
+                {
+                    PROPERTYKEY key = new PROPERTYKEY();
+                    key.fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
+                    key.pid = 14;
+                    PROPVARIANT pv;
+                    if (store.GetValue(ref key, out pv) == 0)
+                    {
+                        string name = (pv.vt == 31 && pv.pwszVal != IntPtr.Zero) ? Marshal.PtrToStringUni(pv.pwszVal) : "";
+                        PropVariantClear(ref pv);
+                        return name;
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
+
+        private static void DiscoverEndpoints()
+        {
+            try
+            {
+                Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+                IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
+
+                string defId = null;
+                try
+                {
+                    IMMDevice defDev;
+                    if (enumerator.GetDefaultAudioEndpoint(0, 0, out defDev) == 0 && defDev != null)
+                        defDev.GetId(out defId);
+                }
+                catch { }
+
+                IMMDeviceCollection col;
+                if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null)
+                {
+                    uint count;
+                    col.GetCount(out count);
+                    string firstPhysical = null;
+                    string defaultPhysical = null;
+                    for (uint i = 0; i < count; i++)
+                    {
+                        IMMDevice dev;
+                        if (col.Item(i, out dev) == 0 && dev != null)
+                        {
+                            string id;
+                            dev.GetId(out id);
+                            string name = GetDeviceFriendlyName(dev).ToLowerInvariant();
+                            bool isVirt = name.Contains("fxsound") || name.Contains("vb-audio") || name.Contains("voicemeeter");
+                            if (isVirt)
+                            {
+                                VirtualCaptureId = id;
+                            }
+                            else
+                            {
+                                if (firstPhysical == null) firstPhysical = id;
+                                if (id == defId) defaultPhysical = id;
+                            }
+                        }
+                    }
+                    if (!string.IsNullOrEmpty(defaultPhysical)) OutputDeviceId = defaultPhysical;
+                    else if (!string.IsNullOrEmpty(firstPhysical)) OutputDeviceId = firstPhysical;
+                }
+            }
+            catch { }
+        }
+
         public static void UpdateFilters(double sampleRate)
         {
+            if (sampleRate < 8000.0) sampleRate = 48000.0;
             lock (filterLock)
             {
                 fltDcBlocker.SetHighPass(sampleRate, 22.0, 0.707);
                 fltSubBass.SetLowShelf(sampleRate, 65.0, gainSubBass);
-                fltMudCut.SetPeaking(sampleRate, 280.0, 1.2, gainMudCut);
-                fltHarmanTame.SetPeaking(sampleRate, freqHarmanTame, 2.2, gainHarmanTame);
+                fltMudCut.SetPeaking(sampleRate, 280.0, 1.3, gainMudCut);
+                fltHarmanTame.SetPeaking(sampleRate, freqHarmanTame, qHarmanTame, gainHarmanTame);
                 fltFootsteps.SetPeaking(sampleRate, 2400.0, 1.3, gainFootsteps);
                 fltTrebleAir.SetHighShelf(sampleRate, 11000.0, gainTrebleAir);
 
-                float pinnaDb = 0.0f;
                 if (posZ > 0.1f)
                 {
                     float rearFactor = Math.Min(1.0f, posZ / 1.5f);
-                    pinnaDb = -4.0f * rearFactor;
-                    fltPinna.SetPeaking(sampleRate, 6500.0, 2.0, pinnaDb);
+                    fltPinna.SetPeaking(sampleRate, 6500.0, 2.0, -4.0f * rearFactor);
                 }
                 else
                 {
                     fltPinna.SetPeaking(sampleRate, 3800.0, 1.5, 0.0);
                 }
 
-                // Calculate Automatic Studio Preamp so boosted frequencies NEVER clip
                 float maxBoost = Math.Max(0.0f, Math.Max(gainFootsteps, Math.Max(gainSubBass, gainTrebleAir)));
-                float preampDb = -(maxBoost * 0.75f + 2.0f);
+                float preampDb = -(maxBoost * 0.75f + 1.5f);
                 autoPreampLinear = (float)Math.Pow(10.0, preampDb / 20.0);
             }
         }
@@ -295,7 +391,9 @@ namespace AeroSound
 
         private static void AudioEngineLoop()
         {
-            timeBeginPeriod(1); // 1ms precision timer to eliminate buffer underruns
+            timeBeginPeriod(1);
+            uint mmIdx;
+            IntPtr mmHandle = AvSetMmThreadCharacteristicsW("Pro Audio", out mmIdx);
             UpdateFilters(48000.0);
             float[] delayBufL = new float[256];
             float[] delayBufR = new float[256];
@@ -305,7 +403,7 @@ namespace AeroSound
             {
                 if (!isProcessingActive)
                 {
-                    Thread.Sleep(25);
+                    Thread.Sleep(20);
                     continue;
                 }
 
@@ -318,45 +416,46 @@ namespace AeroSound
                     IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
 
                     IMMDevice fxDev, hpDev;
-                    enumerator.GetDevice(FxSoundId, out fxDev);
-                    enumerator.GetDevice(HeadphonesId, out hpDev);
+                    enumerator.GetDevice(VirtualCaptureId, out fxDev);
+                    enumerator.GetDevice(OutputDeviceId, out hpDev);
 
                     Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
                     Guid iidCaptureClient = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
                     Guid iidRenderClient = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
 
-                    // 1. Capture Loopback from FxSound (100ms buffer)
+                    // 1. Low-Latency Loopback Capture (20ms buffer)
                     object objCap;
                     fxDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out objCap);
                     captureClientAudio = (IAudioClient)objCap;
                     IntPtr pFmtCap;
                     captureClientAudio.GetMixFormat(out pFmtCap);
                     WAVEFORMATEX fmt = (WAVEFORMATEX)Marshal.PtrToStructure(pFmtCap, typeof(WAVEFORMATEX));
-                    UpdateFilters(fmt.nSamplesPerSec);
+                    int sampleRate = (int)fmt.nSamplesPerSec;
+                    UpdateFilters(sampleRate);
 
-                    captureClientAudio.Initialize(0, 0x00020000, 1000000, 0, pFmtCap, IntPtr.Zero);
+                    captureClientAudio.Initialize(0, 0x00020000, 400000, 0, pFmtCap, IntPtr.Zero);
                     object objCapService;
                     captureClientAudio.GetService(ref iidCaptureClient, out objCapService);
                     IAudioCaptureClient capService = (IAudioCaptureClient)objCapService;
 
-                    // 2. Render output to Realtek Headphones (120ms buffer)
+                    // 2. Low-Latency Render Output (30ms safety buffer, 12ms cushion -> ~12-16ms total, zero underruns)
                     object objRen;
                     hpDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out objRen);
                     renderClientAudio = (IAudioClient)objRen;
                     IntPtr pFmtRen;
                     renderClientAudio.GetMixFormat(out pFmtRen);
-                    renderClientAudio.Initialize(0, 0, 1200000, 0, pFmtRen, IntPtr.Zero);
+                    renderClientAudio.Initialize(0, 0, 300000, 0, pFmtRen, IntPtr.Zero);
                     uint renderBufferFrames;
                     renderClientAudio.GetBufferSize(out renderBufferFrames);
                     object objRenService;
                     renderClientAudio.GetService(ref iidRenderClient, out objRenService);
                     IAudioRenderClient renService = (IAudioRenderClient)objRenService;
 
-                    // Pre-fill 40ms (1920 frames) of silent cushion so DMA never underruns!
+                    // Pre-fill 12ms (576 frames at 48kHz) to absorb 10ms loopback bursts cleanly
+                    uint preFrames = Math.Min((uint)(sampleRate * 0.012), renderBufferFrames / 2);
                     IntPtr pPreBuf;
-                    uint preFrames = Math.Min(1920u, renderBufferFrames / 2);
                     renService.GetBuffer(preFrames, out pPreBuf);
-                    renService.ReleaseBuffer(preFrames, 2); // 2 = AUDCLNT_BUFFERFLAGS_SILENT
+                    renService.ReleaseBuffer(preFrames, 2);
 
                     lock (filterLock)
                     {
@@ -374,6 +473,7 @@ namespace AeroSound
 
                     float[] tempBuf = new float[16384];
                     float limiterEnv = 1.0f;
+                    uint minPad = (uint)(sampleRate * 0.005); // 5ms floor
 
                     while (isRunning && isProcessingActive)
                     {
@@ -382,24 +482,14 @@ namespace AeroSound
 
                         if (packetSize == 0)
                         {
-                            // Keep render buffer cushioned if idle so it never underruns when sound starts
-                            uint padIdle;
-                            renderClientAudio.GetCurrentPadding(out padIdle);
-                            if (padIdle < 960)
-                            {
-                                IntPtr pSilent;
-                                renService.GetBuffer(480, out pSilent);
-                                renService.ReleaseBuffer(480, 2);
-                            }
-                            Thread.Sleep(2);
+                            Thread.Sleep(1);
                             continue;
                         }
 
                         while (packetSize > 0 && isProcessingActive)
                         {
                             IntPtr pData;
-                            uint numFrames;
-                            uint flags;
+                            uint numFrames, flags;
                             ulong devPos, qpcPos;
                             capService.GetBuffer(out pData, out numFrames, out flags, out devPos, out qpcPos);
 
@@ -407,13 +497,9 @@ namespace AeroSound
                             if (totalSamples > tempBuf.Length) tempBuf = new float[totalSamples];
 
                             if ((flags & 2) != 0 || pData == IntPtr.Zero)
-                            {
                                 Array.Clear(tempBuf, 0, totalSamples);
-                            }
                             else
-                            {
                                 Marshal.Copy(pData, tempBuf, 0, totalSamples);
-                            }
 
                             capService.ReleaseBuffer(numFrames);
 
@@ -422,7 +508,6 @@ namespace AeroSound
                             float pan = Math.Max(-1.0f, Math.Min(1.0f, x / 2.2f));
                             float gainL = pan > 0 ? (1.0f - pan * 0.45f) : 1.0f;
                             float gainR = pan < 0 ? (1.0f + pan * 0.45f) : 1.0f;
-
                             int delayL = (isOffCenter > 0 && pan > 0) ? (int)(pan * 22.0f * headSize) : 0;
                             int delayR = (isOffCenter > 0 && pan < 0) ? (int)(-pan * 22.0f * headSize) : 0;
                             bool widenStage = (currentMode == "cinematic_immersion");
@@ -432,11 +517,9 @@ namespace AeroSound
                             {
                                 for (int i = 0; i < totalSamples; i += 2)
                                 {
-                                    // 1. Clean Headroom Preamp
                                     float L = tempBuf[i] * preamp;
                                     float R = tempBuf[i + 1] * preamp;
 
-                                    // 2. Studio Biquad EQ Chain
                                     fltDcBlocker.ProcessStereo(ref L, ref R);
                                     fltSubBass.ProcessStereo(ref L, ref R);
                                     fltMudCut.ProcessStereo(ref L, ref R);
@@ -445,7 +528,6 @@ namespace AeroSound
                                     fltPinna.ProcessStereo(ref L, ref R);
                                     fltTrebleAir.ProcessStereo(ref L, ref R);
 
-                                    // 3. Optional Soundstage Widening (Cinematic 3D Mode)
                                     if (widenStage)
                                     {
                                         float mid = 0.5f * (L + R);
@@ -454,7 +536,6 @@ namespace AeroSound
                                         R = mid - side;
                                     }
 
-                                    // 4. Phase-Pure Stereo when Centered; Binaural ITD when Panned
                                     float outL, outR;
                                     if (isOffCenter > 0)
                                     {
@@ -473,13 +554,12 @@ namespace AeroSound
                                         outR = R;
                                     }
 
-                                    // 5. Transparent Studio Envelope Peak Limiter (Zero Fuzz/Clipping)
                                     float peak = Math.Max(Math.Abs(outL), Math.Abs(outR));
-                                    float targetGain = peak > 0.92f ? (0.92f / peak) : 1.0f;
+                                    float targetGain = peak > 0.96f ? (0.96f / peak) : 1.0f;
                                     if (targetGain < limiterEnv)
-                                        limiterEnv = targetGain; // Instant attack
+                                        limiterEnv = targetGain;
                                     else
-                                        limiterEnv = limiterEnv * 0.9995f + targetGain * 0.0005f; // Smooth release
+                                        limiterEnv = limiterEnv * 0.9995f + targetGain * 0.0005f;
 
                                     tempBuf[i] = outL * limiterEnv;
                                     tempBuf[i + 1] = outR * limiterEnv;
@@ -490,15 +570,7 @@ namespace AeroSound
 
                             uint padding;
                             renderClientAudio.GetCurrentPadding(out padding);
-
-                            // Keep padding in the sweet spot (between 15ms and 75ms)
-                            if (padding < 720)
-                            {
-                                IntPtr pPad;
-                                renService.GetBuffer(720, out pPad);
-                                renService.ReleaseBuffer(720, 2);
-                                renderClientAudio.GetCurrentPadding(out padding);
-                            }
+                            measuredLatencyMs = (padding * 1000.0f) / (float)sampleRate;
 
                             uint available = renderBufferFrames - padding;
                             uint framesToWrite = Math.Min(numFrames, available);
@@ -526,6 +598,7 @@ namespace AeroSound
                 }
             }
 
+            if (mmHandle != IntPtr.Zero) AvRevertMmThreadCharacteristics(mmHandle);
             timeEndPeriod(1);
         }
 
@@ -567,13 +640,35 @@ namespace AeroSound
             return dict;
         }
 
+        private static void ApplyProfileParams(string qProfile)
+        {
+            currentProfile = qProfile;
+            qHarmanTame = 2.2f;
+            if (qProfile == "universal_balanced") { gainHarmanTame = -1.5f; freqHarmanTame = 6500f; qHarmanTame = 2.0f; }
+            else if (qProfile == "universal_closed") { gainHarmanTame = -2.5f; freqHarmanTame = 6200f; }
+            else if (qProfile == "universal_open") { gainHarmanTame = -1.0f; freqHarmanTame = 7000f; qHarmanTame = 2.0f; }
+            else if (qProfile == "universal_iem") { gainHarmanTame = -2.5f; freqHarmanTame = 4800f; qHarmanTame = 2.4f; }
+            else if (qProfile == "universal_bt") { gainHarmanTame = -1.5f; freqHarmanTame = 6000f; qHarmanTame = 2.0f; }
+            else if (qProfile == "hyperx_stinger") { gainHarmanTame = -4.5f; freqHarmanTame = 6000f; qHarmanTame = 2.5f; }
+            else if (qProfile == "hyperx_cloud2") { gainHarmanTame = -3.0f; freqHarmanTame = 7500f; qHarmanTame = 2.5f; }
+            else if (qProfile == "logitech_gpro") { gainHarmanTame = -2.5f; freqHarmanTame = 4500f; }
+            else if (qProfile == "razer_blackshark") { gainHarmanTame = -3.5f; freqHarmanTame = 5800f; }
+            else if (qProfile == "steelseries_arctis") { gainHarmanTame = -2.0f; freqHarmanTame = 7000f; }
+            else if (qProfile == "dt_770") { gainHarmanTame = -6.0f; freqHarmanTame = 8500f; qHarmanTame = 2.8f; }
+            else if (qProfile == "sennheiser_hd") { gainHarmanTame = -1.5f; freqHarmanTame = 4800f; }
+            else if (qProfile == "ath_m50x") { gainHarmanTame = -3.5f; freqHarmanTame = 9000f; qHarmanTame = 2.4f; }
+            else { gainHarmanTame = 0.0f; }
+        }
+
         public static void Main(string[] args)
         {
+            DiscoverEndpoints();
+
             AppDomain.CurrentDomain.ProcessExit += (s, e) =>
             {
                 isProcessingActive = false;
                 isRunning = false;
-                SetDefaultEndpoint(HeadphonesId);
+                SetDefaultEndpoint(OutputDeviceId);
             };
 
             Thread audioThread = new Thread(AudioEngineLoop);
@@ -625,14 +720,15 @@ namespace AeroSound
                         }
                         else if (path == "/activate")
                         {
-                            SetDefaultEndpoint(FxSoundId);
+                            DiscoverEndpoints();
+                            SetDefaultEndpoint(VirtualCaptureId);
                             isProcessingActive = true;
                             responseJson = "{\"ok\":true,\"active\":true}";
                         }
                         else if (path == "/deactivate")
                         {
                             isProcessingActive = false;
-                            SetDefaultEndpoint(HeadphonesId);
+                            SetDefaultEndpoint(OutputDeviceId);
                             Array.Clear(spectrumBands, 0, spectrumBands.Length);
                             responseJson = "{\"ok\":true,\"active\":false}";
                         }
@@ -645,11 +741,7 @@ namespace AeroSound
                             string qProfile;
                             if (qs.TryGetValue("profile", out qProfile) && !string.IsNullOrEmpty(qProfile))
                             {
-                                currentProfile = qProfile;
-                                if (qProfile == "hyperx_stinger") { gainHarmanTame = -4.5f; freqHarmanTame = 6000f; }
-                                else if (qProfile == "hyperx_cloud2") { gainHarmanTame = -3.0f; freqHarmanTame = 7500f; }
-                                else if (qProfile == "dt_770") { gainHarmanTame = -6.0f; freqHarmanTame = 8500f; }
-                                else { gainHarmanTame = 0.0f; }
+                                ApplyProfileParams(qProfile);
                             }
 
                             string valStr;
@@ -672,7 +764,9 @@ namespace AeroSound
                             sb.Append(isProcessingActive ? "true" : "false");
                             sb.Append(",\"mode\":\"");
                             sb.Append(currentMode);
-                            sb.Append("\",\"spectrum\":[");
+                            sb.Append("\",\"latencyMs\":");
+                            sb.Append(measuredLatencyMs.ToString("0.0", CultureInfo.InvariantCulture));
+                            sb.Append(",\"spectrum\":[");
                             for (int i = 0; i < 32; i++)
                             {
                                 if (i > 0) sb.Append(",");

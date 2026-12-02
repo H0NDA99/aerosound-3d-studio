@@ -9,7 +9,7 @@ using System.Windows.Forms;
 
 namespace AeroSoundStudio
 {
-    #region Native WASAPI & PolicyConfig COM Definitions
+    #region Native WASAPI, IAudioClient3, IPropertyStore & PolicyConfig COM Definitions
 
     [StructLayout(LayoutKind.Sequential)]
     public struct WAVEFORMATEX
@@ -21,6 +21,30 @@ namespace AeroSoundStudio
         public ushort nBlockAlign;
         public ushort wBitsPerSample;
         public ushort cbSize;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct PROPERTYKEY
+    {
+        public Guid fmtid;
+        public uint pid;
+    }
+
+    [StructLayout(LayoutKind.Explicit)]
+    public struct PROPVARIANT
+    {
+        [FieldOffset(0)] public ushort vt;
+        [FieldOffset(8)] public IntPtr pwszVal;
+    }
+
+    [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPropertyStore
+    {
+        int GetCount(out uint cProps);
+        int GetAt(uint iProp, out PROPERTYKEY pkey);
+        int GetValue(ref PROPERTYKEY key, out PROPVARIANT pv);
+        int SetValue(ref PROPERTYKEY key, ref PROPVARIANT propvar);
+        int Commit();
     }
 
     [Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -47,7 +71,7 @@ namespace AeroSoundStudio
     interface IMMDevice
     {
         int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [Out, MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
-        int OpenPropertyStore(int stgmAccess, out IntPtr ppProperties);
+        int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
         int GetId([Out, MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
         int GetState(out int pdwState);
     }
@@ -84,6 +108,34 @@ namespace AeroSoundStudio
         int GetService(ref Guid riid, [Out, MarshalAs(UnmanagedType.IUnknown)] out object ppv);
     }
 
+    [Guid("7ED4EE07-8E67-4CD4-8C1A-2B7A5987AD42"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient3
+    {
+        // IAudioClient methods
+        int Initialize(int ShareMode, int StreamFlags, long hnsBufferDuration, long hnsPeriodicity, IntPtr pFormat, IntPtr AudioSessionGuid);
+        int GetBufferSize(out uint pNumBufferFrames);
+        int GetStreamLatency(out long phnsLatency);
+        int GetCurrentPadding(out uint pNumPaddingFrames);
+        int IsFormatSupported(int ShareMode, IntPtr pFormat, out IntPtr ppClosestMatch);
+        int GetMixFormat(out IntPtr ppDeviceFormat);
+        int GetDevicePeriod(out long phnsDefaultDevicePeriod, out long phnsMinimumDevicePeriod);
+        int Start();
+        int Stop();
+        int Reset();
+        int SetEventHandle(IntPtr eventHandle);
+        int GetService(ref Guid riid, [Out, MarshalAs(UnmanagedType.IUnknown)] out object ppv);
+
+        // IAudioClient2 methods
+        int IsOffloadCapable(int category, out bool pbOffloadCapable);
+        int SetClientProperties(IntPtr pProperties);
+        int GetBufferSizeLimits(IntPtr pFormat, bool bEventDriven, out long phnsMinBufferDuration, out long phnsMaxBufferDuration);
+
+        // IAudioClient3 methods
+        int GetSharedModeEnginePeriod(IntPtr pFormat, out uint pDefaultPeriodInFrames, out uint pFundamentalPeriodInFrames, out uint pMinPeriodInFrames, out uint pMaxPeriodInFrames);
+        int GetCurrentSharedModeEnginePeriod(out IntPtr ppFormat, out uint pCurrentPeriodInFrames);
+        int InitializeSharedAudioStream(int StreamFlags, uint PeriodInFrames, IntPtr pFormat, IntPtr AudioSessionGuid);
+    }
+
     [Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IAudioCaptureClient
     {
@@ -117,6 +169,37 @@ namespace AeroSoundStudio
         int GetMute([Out, MarshalAs(UnmanagedType.Bool)] out bool pbMute);
     }
 
+    public class AudioDeviceInfo
+    {
+        public string Id;
+        public string Name;
+        public bool IsVirtualLoopback;
+    }
+
+    public class HeadphoneProfile
+    {
+        public string Key;
+        public string DisplayName;
+        public float TameFreq;
+        public float TameGain;
+        public float TameQ;
+        public float DefaultMudCut;
+        public float SubBassOffset;
+        public string Description;
+
+        public HeadphoneProfile(string key, string displayName, float tameFreq, float tameGain, float tameQ, float defaultMudCut, float subBassOffset, string desc)
+        {
+            Key = key;
+            DisplayName = displayName;
+            TameFreq = tameFreq;
+            TameGain = tameGain;
+            TameQ = tameQ;
+            DefaultMudCut = defaultMudCut;
+            SubBassOffset = subBassOffset;
+            Description = desc;
+        }
+    }
+
     #endregion
 
     #region 64-Bit Studio Biquad Filter
@@ -135,7 +218,7 @@ namespace AeroSoundStudio
 
         public void SetPeaking(double fs, double freq, double q, double gainDb)
         {
-            if (Math.Abs(gainDb) < 0.05)
+            if (Math.Abs(gainDb) < 0.05 || freq >= fs * 0.48)
             {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
                 return;
@@ -178,7 +261,7 @@ namespace AeroSoundStudio
 
         public void SetHighShelf(double fs, double freq, double gainDb)
         {
-            if (Math.Abs(gainDb) < 0.05)
+            if (Math.Abs(gainDb) < 0.05 || freq >= fs * 0.48)
             {
                 b0 = 1.0; b1 = 0.0; b2 = 0.0; a1 = 0.0; a2 = 0.0;
                 return;
@@ -233,36 +316,58 @@ namespace AeroSoundStudio
 
     #endregion
 
-    #region Lock-Free Stereo Audio Ring Buffer & DSP Engine
+    #region Ultra-Low-Latency (<20ms) Universal Lock-Free DSP Audio Engine
 
     public class NativeAudioEngine
     {
         [DllImport("winmm.dll")] private static extern uint timeBeginPeriod(uint uPeriod);
         [DllImport("winmm.dll")] private static extern uint timeEndPeriod(uint uPeriod);
+        [DllImport("ole32.dll")] private static extern int PropVariantClear(ref PROPVARIANT pvar);
+        [DllImport("avrt.dll", CharSet = CharSet.Unicode)] private static extern IntPtr AvSetMmThreadCharacteristicsW(string taskName, out uint taskIndex);
+        [DllImport("avrt.dll")] private static extern bool AvRevertMmThreadCharacteristics(IntPtr avrtHandle);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern IntPtr CreateEvent(IntPtr lpEventAttributes, bool bManualReset, bool bInitialState, string lpName);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern uint WaitForSingleObject(IntPtr hHandle, uint dwMilliseconds);
+        [DllImport("kernel32.dll", SetLastError = true)] private static extern bool CloseHandle(IntPtr hObject);
 
-        public static string FxSoundId = "{0.0.0.00000000}.{b6ee47a7-9107-4fde-ac9e-3e84ef6881be}";
-        public static string HeadphonesId = "{0.0.0.00000000}.{f17570b9-cf47-4071-8b51-8fc08916df2d}";
+        private const int AUDCLNT_STREAMFLAGS_LOOPBACK = 0x00020000;
+        private const int AUDCLNT_STREAMFLAGS_EVENTCALLBACK = 0x00040000;
 
+        // Dynamically discovered endpoints (with fallback IDs)
+        public string VirtualCaptureId = "{0.0.0.00000000}.{b6ee47a7-9107-4fde-ac9e-3e84ef6881be}";
+        public string VirtualCaptureName = "FxSound Audio Enhancer";
+        public string OutputDeviceId = "{0.0.0.00000000}.{f17570b9-cf47-4071-8b51-8fc08916df2d}";
+        public string OutputDeviceName = "Default Headphones";
+        public List<AudioDeviceInfo> OutputDevices = new List<AudioDeviceInfo>();
+
+        private volatile bool renderDeviceDirty = false;
         public volatile bool IsRunning = true;
         public volatile bool IsSystemAudioActive = false;
         public volatile bool IsSyntheticFootstepActive = false;
 
-        // DSP Parameters
-        public volatile float GainMasterBoostDb = 9.0f; // +9.0 dB Loudness Maximizer by default (~280% power)
+        // Live Telemetry
+        public volatile float MeasuredLatencyMs = 0.0f;
+        public volatile int ActiveSampleRate = 48000;
+        public volatile int CaptureSampleRate = 48000;
+        public volatile bool IsUltraLowLatencyMode = false;
+
+        // DSP Parameters (Unity 0 dB master by default for 100% pure, undistorted studio quality)
+        public volatile float GainMasterBoostDb = 0.0f;
         public volatile float GainFootsteps = 4.5f;
-        public volatile float GainSubBass = 2.0f;
+        public volatile float GainSubBass = 1.5f;
         public volatile float GainMudCut = -2.5f;
-        public volatile float GainTrebleAir = 3.0f;
-        public volatile float GainHarmanTame = -3.5f;
-        public volatile float FreqHarmanTame = 6000.0f;
-        public volatile float TargetPreampLinear = 2.81f;
+        public volatile float GainTrebleAir = 2.5f;
+        public volatile float GainHarmanTame = -1.5f;
+        public volatile float FreqHarmanTame = 6500.0f;
+        public volatile float QHarmanTame = 2.0f;
+        public volatile float ProfileSubBassOffset = 0.0f;
+        public volatile float TargetPreampLinear = 1.0f;
 
         public volatile float PosX = 0.0f;
         public volatile float PosY = 0.0f;
         public volatile float PosZ = -1.5f;
         public volatile float HeadSize = 1.0f;
         public volatile string CurrentMode = "tactical_fps";
-        public volatile string CurrentProfile = "hyperx_stinger";
+        public volatile string CurrentProfile = "universal_balanced";
 
         // Synthetic Test Generator State
         private double synthPhase = 0.0;
@@ -281,34 +386,170 @@ namespace AeroSoundStudio
         private BiquadFilter fltPinna = new BiquadFilter();
         private object filterLock = new object();
 
-        // Circular Ring Buffer between Capture Thread and Render Thread (65536 stereo frames = 131072 floats)
-        private const int RING_FRAMES = 65536;
-        private const int RING_MASK = RING_FRAMES - 1;
-        private float[] ringL = new float[RING_FRAMES];
-        private float[] ringR = new float[RING_FRAMES];
-        private volatile int ringWriteFrame = 0;
-        private volatile int ringReadFrame = 0;
-
+        // Single-buffer direct-write engine (no double-buffering latency!)
         // Spectrum Bars for 60 FPS Native UI
         public int[] SpectrumBands = new int[36];
         public float[] PeakBands = new float[36];
 
         public NativeAudioEngine()
         {
+            RefreshAudioDevices(true);
             EnsureEndpointsFullVolume();
             UpdateFilters(48000.0);
-            Thread capThread = new Thread(CaptureThreadLoop);
-            capThread.IsBackground = true;
-            capThread.Priority = ThreadPriority.Highest;
-            capThread.Start();
 
-            Thread renThread = new Thread(RenderThreadLoop);
-            renThread.IsBackground = true;
-            renThread.Priority = ThreadPriority.Highest;
-            renThread.Start();
+            Thread engineThread = new Thread(DirectAudioEngineLoop);
+            engineThread.IsBackground = true;
+            engineThread.Priority = ThreadPriority.Highest;
+            engineThread.Start();
         }
 
-        public static void EnsureEndpointsFullVolume()
+        private static string GetDeviceFriendlyName(IMMDevice dev)
+        {
+            try
+            {
+                IPropertyStore store;
+                if (dev.OpenPropertyStore(0, out store) == 0 && store != null)
+                {
+                    PROPERTYKEY key = new PROPERTYKEY();
+                    key.fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0");
+                    key.pid = 14;
+                    PROPVARIANT pv;
+                    if (store.GetValue(ref key, out pv) == 0)
+                    {
+                        string name = (pv.vt == 31 && pv.pwszVal != IntPtr.Zero) ? Marshal.PtrToStringUni(pv.pwszVal) : "Audio Device";
+                        PropVariantClear(ref pv);
+                        return name;
+                    }
+                }
+            }
+            catch { }
+            return "Audio Output Device";
+        }
+
+        private static bool IsVirtualDeviceName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return false;
+            string low = name.ToLowerInvariant();
+            return low.Contains("fxsound") || low.Contains("vb-audio") || low.Contains("cable input") || low.Contains("voicemeeter");
+        }
+
+        public void RefreshAudioDevices(bool autoSelectDefault)
+        {
+            List<AudioDeviceInfo> foundPhysical = new List<AudioDeviceInfo>();
+            string defaultId = null;
+
+            try
+            {
+                Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
+                IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
+
+                // Get current Windows default playback device
+                try
+                {
+                    IMMDevice defDev;
+                    if (enumerator.GetDefaultAudioEndpoint(0, 0, out defDev) == 0 && defDev != null)
+                    {
+                        defDev.GetId(out defaultId);
+                    }
+                }
+                catch { }
+
+                IMMDeviceCollection col;
+                if (enumerator.EnumAudioEndpoints(0, 1, out col) == 0 && col != null) // eRender=0, DEVICE_STATE_ACTIVE=1
+                {
+                    uint count;
+                    col.GetCount(out count);
+                    for (uint i = 0; i < count; i++)
+                    {
+                        IMMDevice dev;
+                        if (col.Item(i, out dev) == 0 && dev != null)
+                        {
+                            string id;
+                            dev.GetId(out id);
+                            string name = GetDeviceFriendlyName(dev);
+                            bool isVirt = IsVirtualDeviceName(name);
+
+                            if (isVirt)
+                            {
+                                VirtualCaptureId = id;
+                                VirtualCaptureName = name;
+                            }
+                            else
+                            {
+                                AudioDeviceInfo info = new AudioDeviceInfo();
+                                info.Id = id;
+                                info.Name = name;
+                                info.IsVirtualLoopback = false;
+                                foundPhysical.Add(info);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
+
+            OutputDevices = foundPhysical;
+
+            if (foundPhysical.Count > 0)
+            {
+                bool currentStillExists = false;
+                for (int i = 0; i < foundPhysical.Count; i++)
+                {
+                    if (foundPhysical[i].Id == OutputDeviceId)
+                    {
+                        OutputDeviceName = foundPhysical[i].Name;
+                        currentStillExists = true;
+                        break;
+                    }
+                }
+
+                if (autoSelectDefault || !currentStillExists)
+                {
+                    // Prefer current Windows default if it's a physical device
+                    AudioDeviceInfo chosen = null;
+                    if (!string.IsNullOrEmpty(defaultId))
+                    {
+                        for (int i = 0; i < foundPhysical.Count; i++)
+                        {
+                            if (foundPhysical[i].Id == defaultId)
+                            {
+                                chosen = foundPhysical[i];
+                                break;
+                            }
+                        }
+                    }
+                    // Otherwise prefer any device with "Headphone" or "Headset" in the name
+                    if (chosen == null)
+                    {
+                        for (int i = 0; i < foundPhysical.Count; i++)
+                        {
+                            string low = foundPhysical[i].Name.ToLowerInvariant();
+                            if (low.Contains("headphone") || low.Contains("headset") || low.Contains("earphone") || low.Contains("buds") || low.Contains("airpods") || low.Contains("usb"))
+                            {
+                                chosen = foundPhysical[i];
+                                break;
+                            }
+                        }
+                    }
+                    if (chosen == null) chosen = foundPhysical[0];
+
+                    OutputDeviceId = chosen.Id;
+                    OutputDeviceName = chosen.Name;
+                    renderDeviceDirty = true;
+                }
+            }
+        }
+
+        public void SelectOutputDevice(string deviceId, string deviceName)
+        {
+            if (string.IsNullOrEmpty(deviceId) || deviceId == OutputDeviceId) return;
+            OutputDeviceId = deviceId;
+            OutputDeviceName = deviceName;
+            EnsureEndpointsFullVolume();
+            renderDeviceDirty = true;
+        }
+
+        public void EnsureEndpointsFullVolume()
         {
             try
             {
@@ -317,9 +558,9 @@ namespace AeroSoundStudio
                 Guid iidVol = new Guid("5CDF2C82-841E-4546-9722-0CF74078229A");
                 Guid emptyGuid = Guid.Empty;
 
-                // 1. Force FxSound capture source to 100% (1.0f) and unmuted so Loopback never gets weak signal
+                // 1. Force virtual loopback source to 100% and unmuted for full-bit-depth SNR
                 IMMDevice fxDev;
-                if (enumerator.GetDevice(FxSoundId, out fxDev) == 0 && fxDev != null)
+                if (!string.IsNullOrEmpty(VirtualCaptureId) && enumerator.GetDevice(VirtualCaptureId, out fxDev) == 0 && fxDev != null)
                 {
                     object oVol;
                     if (fxDev.Activate(ref iidVol, 23, IntPtr.Zero, out oVol) == 0 && oVol != null)
@@ -330,21 +571,15 @@ namespace AeroSoundStudio
                     }
                 }
 
-                // 2. Ensure Physical Headphones are unmuted and at least 95% hardware volume
+                // 2. Ensure selected physical headphone/output is unmuted
                 IMMDevice hpDev;
-                if (enumerator.GetDevice(HeadphonesId, out hpDev) == 0 && hpDev != null)
+                if (!string.IsNullOrEmpty(OutputDeviceId) && enumerator.GetDevice(OutputDeviceId, out hpDev) == 0 && hpDev != null)
                 {
                     object oVol2;
                     if (hpDev.Activate(ref iidVol, 23, IntPtr.Zero, out oVol2) == 0 && oVol2 != null)
                     {
                         IAudioEndpointVolume epVol2 = (IAudioEndpointVolume)oVol2;
                         epVol2.SetMute(false, ref emptyGuid);
-                        float curVol;
-                        epVol2.GetMasterVolumeLevelScalar(out curVol);
-                        if (curVol < 0.95f)
-                        {
-                            epVol2.SetMasterVolumeLevelScalar(1.0f, ref emptyGuid);
-                        }
                     }
                 }
             }
@@ -354,18 +589,19 @@ namespace AeroSoundStudio
         public void TriggerSynthTone(float freqHz, int durationMs)
         {
             synthTriggerFreq = freqHz;
-            synthTriggerDurationSamples = (48000 * durationMs) / 1000;
+            synthTriggerDurationSamples = (ActiveSampleRate * durationMs) / 1000;
             synthTriggerElapsed = 0;
         }
 
         public void UpdateFilters(double sampleRate)
         {
+            if (sampleRate < 8000.0) sampleRate = 48000.0;
             lock (filterLock)
             {
                 fltDcBlocker.SetHighPass(sampleRate, 22.0, 0.707);
-                fltSubBass.SetLowShelf(sampleRate, 65.0, GainSubBass);
+                fltSubBass.SetLowShelf(sampleRate, 65.0, GainSubBass + ProfileSubBassOffset);
                 fltMudCut.SetPeaking(sampleRate, 280.0, 1.4, GainMudCut);
-                fltHarmanTame.SetPeaking(sampleRate, FreqHarmanTame, 2.5, GainHarmanTame);
+                fltHarmanTame.SetPeaking(sampleRate, FreqHarmanTame, QHarmanTame, GainHarmanTame);
                 fltFootsteps.SetPeaking(sampleRate, 2400.0, 1.25, GainFootsteps);
                 fltTrebleAir.SetHighShelf(sampleRate, 11000.0, GainTrebleAir);
 
@@ -379,14 +615,17 @@ namespace AeroSoundStudio
                     fltPinna.SetPeaking(sampleRate, 3800.0, 1.5, 0.0);
                 }
 
-                // Positive Loudness Maximizer Gain (+2.0 dB makeup for mud/sibilance cuts + user's Master Loudness Boost)
-                float totalBoostDb = GainMasterBoostDb + 2.0f;
-                TargetPreampLinear = (float)Math.Pow(10.0, totalBoostDb / 20.0);
+                // Transparent studio gain staging: prevent EQ boosts from overdriving the limiter while honoring Master Boost
+                float maxEqBoost = Math.Max(0.0f, Math.Max(GainFootsteps, Math.Max(GainSubBass + ProfileSubBassOffset, GainTrebleAir)));
+                float autoHeadroomDb = -(maxEqBoost * 0.45f);
+                float totalGainDb = GainMasterBoostDb + autoHeadroomDb;
+                TargetPreampLinear = (float)Math.Pow(10.0, totalGainDb / 20.0);
             }
         }
 
         public static void SetDefaultEndpoint(string devId)
         {
+            if (string.IsNullOrEmpty(devId)) return;
             try
             {
                 IPolicyConfig pc = (IPolicyConfig)new PolicyConfigClient();
@@ -402,16 +641,19 @@ namespace AeroSoundStudio
             if (active == IsSystemAudioActive) return;
             if (active)
             {
+                RefreshAudioDevices(false);
                 EnsureEndpointsFullVolume();
-                ringReadFrame = ringWriteFrame;
-                SetDefaultEndpoint(FxSoundId);
+                SetDefaultEndpoint(VirtualCaptureId);
                 IsSystemAudioActive = true;
+                renderDeviceDirty = true;
             }
             else
             {
                 IsSystemAudioActive = false;
-                SetDefaultEndpoint(HeadphonesId);
+                renderDeviceDirty = true;
+                SetDefaultEndpoint(OutputDeviceId);
                 EnsureEndpointsFullVolume();
+                MeasuredLatencyMs = 0.0f;
             }
         }
 
@@ -420,28 +662,32 @@ namespace AeroSoundStudio
             IsSystemAudioActive = false;
             IsSyntheticFootstepActive = false;
             IsRunning = false;
-            SetDefaultEndpoint(HeadphonesId);
+            SetDefaultEndpoint(OutputDeviceId);
         }
 
-        private int AvailableRingFrames()
-        {
-            return (ringWriteFrame - ringReadFrame) & RING_MASK;
-        }
-
-        // Thread 1: Captures System Audio from FxSound Loopback into Lock-Free Ring Buffer
-        private void CaptureThreadLoop()
+        // Unified Single-Buffer Direct-Write WASAPI Engine (~10-15ms total latency, zero double-buffering, zero stutters!)
+        private void DirectAudioEngineLoop()
         {
             timeBeginPeriod(1);
+            uint mmTaskIdx;
+            IntPtr mmHandle = AvSetMmThreadCharacteristicsW("Pro Audio", out mmTaskIdx);
+
+            float[] delayBufL = new float[512];
+            float[] delayBufR = new float[512];
+            int delayWriteIdx = 0;
+            float smoothPreamp = 1.0f;
+            float limiterEnv = 1.0f;
             float[] capTemp = new float[16384];
+            float[] inL = new float[8192];
+            float[] inR = new float[8192];
+            float[] outInterleaved = new float[16384];
 
             while (IsRunning)
             {
-                if (!IsSystemAudioActive)
-                {
-                    Thread.Sleep(20);
-                    continue;
-                }
+                renderDeviceDirty = false;
+                bool liveMode = IsSystemAudioActive;
 
+                IAudioClient renClient = null;
                 IAudioClient capClient = null;
                 IAudioClient silentKeepAliveClient = null;
 
@@ -449,97 +695,300 @@ namespace AeroSoundStudio
                 {
                     Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
                     IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
-                    IMMDevice fxDev;
-                    enumerator.GetDevice(FxSoundId, out fxDev);
+                    IMMDevice hpDev;
+                    if (enumerator.GetDevice(OutputDeviceId, out hpDev) != 0 || hpDev == null)
+                    {
+                        RefreshAudioDevices(true);
+                        Thread.Sleep(100);
+                        continue;
+                    }
 
                     Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
                     Guid iidCaptureClient = new Guid("C8ADBD64-E71E-48a0-A4DE-185C395CD317");
                     Guid iidRenderClient = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
 
-                    // Properly-serviced silent stream on FxSound so Loopback clock never stalls during silence
-                    object oKeep;
-                    fxDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oKeep);
-                    silentKeepAliveClient = (IAudioClient)oKeep;
-                    IntPtr pFmtKeep;
-                    silentKeepAliveClient.GetMixFormat(out pFmtKeep);
-                    silentKeepAliveClient.Initialize(0, 0, 1000000, 0, pFmtKeep, IntPtr.Zero);
-                    uint keepBufSize;
-                    silentKeepAliveClient.GetBufferSize(out keepBufSize);
-                    object oKeepRen;
-                    silentKeepAliveClient.GetService(ref iidRenderClient, out oKeepRen);
-                    IAudioRenderClient keepRen = (IAudioRenderClient)oKeepRen;
+                    // 1. Open Physical Output (Headphones) with 40ms ceiling buffer (we control exact padding to 10-15ms!)
+                    object oRen;
+                    hpDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oRen);
+                    renClient = (IAudioClient)oRen;
+                    IntPtr pFmtRen;
+                    renClient.GetMixFormat(out pFmtRen);
+                    WAVEFORMATEX renFmt = (WAVEFORMATEX)Marshal.PtrToStructure(pFmtRen, typeof(WAVEFORMATEX));
+                    int renRate = Math.Max(8000, (int)renFmt.nSamplesPerSec);
+                    int renChannels = Math.Max(1, (int)renFmt.nChannels);
+                    ActiveSampleRate = renRate;
+                    UpdateFilters(renRate);
 
-                    IntPtr pInitialSilent;
-                    keepRen.GetBuffer(keepBufSize, out pInitialSilent);
-                    keepRen.ReleaseBuffer(keepBufSize, 2); // 2 = AUDCLNT_BUFFERFLAGS_SILENT
-                    silentKeepAliveClient.Start();
+                    renClient.Initialize(0, 0, 400000, 0, pFmtRen, IntPtr.Zero);
+                    uint renBufFrames;
+                    renClient.GetBufferSize(out renBufFrames);
+                    object oRenSvc;
+                    renClient.GetService(ref iidRenderClient, out oRenSvc);
+                    IAudioRenderClient renSvc = (IAudioRenderClient)oRenSvc;
 
-                    // Loopback Capture Client on FxSound
-                    object oCap;
-                    fxDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oCap);
-                    capClient = (IAudioClient)oCap;
-                    IntPtr pFmtCap;
-                    capClient.GetMixFormat(out pFmtCap);
-                    capClient.Initialize(0, 0x00020000, 1000000, 0, pFmtCap, IntPtr.Zero);
-                    object oCapSvc;
-                    capClient.GetService(ref iidCaptureClient, out oCapSvc);
-                    IAudioCaptureClient capSvc = (IAudioCaptureClient)oCapSvc;
+                    IAudioCaptureClient capSvc = null;
+                    IAudioRenderClient keepRen = null;
+                    uint keepBufSize = 0;
+                    int capRate = renRate;
+                    int capChannels = 2;
 
-                    ringReadFrame = ringWriteFrame;
-                    capClient.Start();
-
-                    while (IsRunning && IsSystemAudioActive)
+                    // 2. If System Audio is Active, open Loopback Capture + Silent Keep-Alive on Virtual Device
+                    if (liveMode)
                     {
-                        // Top up silent keep-alive buffer with AUDCLNT_BUFFERFLAGS_SILENT so it never plays garbage
-                        uint keepPad;
-                        silentKeepAliveClient.GetCurrentPadding(out keepPad);
-                        if (keepPad < keepBufSize / 2)
+                        IMMDevice fxDev;
+                        if (enumerator.GetDevice(VirtualCaptureId, out fxDev) == 0 && fxDev != null)
                         {
-                            uint toFill = keepBufSize - keepPad;
-                            IntPtr pSil;
-                            keepRen.GetBuffer(toFill, out pSil);
-                            keepRen.ReleaseBuffer(toFill, 2);
+                            object oKeep;
+                            fxDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oKeep);
+                            silentKeepAliveClient = (IAudioClient)oKeep;
+                            IntPtr pFmtKeep;
+                            silentKeepAliveClient.GetMixFormat(out pFmtKeep);
+                            silentKeepAliveClient.Initialize(0, 0, 300000, 0, pFmtKeep, IntPtr.Zero);
+                            silentKeepAliveClient.GetBufferSize(out keepBufSize);
+                            object oKeepRen;
+                            silentKeepAliveClient.GetService(ref iidRenderClient, out oKeepRen);
+                            keepRen = (IAudioRenderClient)oKeepRen;
+                            IntPtr pInitSil;
+                            if (keepRen.GetBuffer(keepBufSize, out pInitSil) == 0)
+                                keepRen.ReleaseBuffer(keepBufSize, 2);
+                            silentKeepAliveClient.Start();
+
+                            object oCap;
+                            fxDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oCap);
+                            capClient = (IAudioClient)oCap;
+                            IntPtr pFmtCap;
+                            capClient.GetMixFormat(out pFmtCap);
+                            WAVEFORMATEX capFmt = (WAVEFORMATEX)Marshal.PtrToStructure(pFmtCap, typeof(WAVEFORMATEX));
+                            capRate = Math.Max(8000, (int)capFmt.nSamplesPerSec);
+                            capChannels = Math.Max(1, (int)capFmt.nChannels);
+                            CaptureSampleRate = capRate;
+
+                            capClient.Initialize(0, AUDCLNT_STREAMFLAGS_LOOPBACK, 400000, 0, pFmtCap, IntPtr.Zero);
+                            object oCapSvc;
+                            capClient.GetService(ref iidCaptureClient, out oCapSvc);
+                            capSvc = (IAudioCaptureClient)oCapSvc;
                         }
+                    }
 
-                        uint pktFrames;
-                        capSvc.GetNextPacketSize(out pktFrames);
-                        if (pktFrames == 0)
+                    // Reset filter state cleanly
+                    lock (filterLock)
+                    {
+                        fltDcBlocker.ResetState();
+                        fltSubBass.ResetState();
+                        fltMudCut.ResetState();
+                        fltHarmanTame.ResetState();
+                        fltFootsteps.ResetState();
+                        fltTrebleAir.ResetState();
+                        fltPinna.ResetState();
+                    }
+
+                    // Pre-fill 13ms (624 frames @ 48kHz) — absorbs the 10ms mixer pull with ~3ms safety margin and ZERO silence injection!
+                    uint initPreFill = (uint)Math.Min(renBufFrames / 2, Math.Max(576, (int)(renRate * 0.013))); // 13ms initial cushion
+                    uint driftHigh = (uint)Math.Min(renBufFrames - 128, Math.Max(864, (int)(renRate * 0.018))); // 18ms soft ceiling
+                    uint driftHardCap = (uint)Math.Min(renBufFrames - 64, Math.Max(1200, (int)(renRate * 0.025))); // 25ms hard cap
+
+                    IntPtr pPre;
+                    if (renSvc.GetBuffer(initPreFill, out pPre) == 0)
+                        renSvc.ReleaseBuffer(initPreFill, 2);
+
+                    if (capClient != null) capClient.Start();
+                    renClient.Start();
+                    IsUltraLowLatencyMode = true;
+
+                    double fracPhase = 0.0;
+                    float prevL = 0.0f, prevR = 0.0f;
+                    bool havePrev = false;
+                    int idleMsCount = 0;
+
+                    while (IsRunning && !renderDeviceDirty && IsSystemAudioActive == liveMode)
+                    {
+                        if (liveMode && capSvc != null)
                         {
-                            Thread.Sleep(2);
-                            continue;
-                        }
-
-                        while (pktFrames > 0 && IsSystemAudioActive)
-                        {
-                            IntPtr pData;
-                            uint numFrames, flags;
-                            ulong devPos, qpcPos;
-                            capSvc.GetBuffer(out pData, out numFrames, out flags, out devPos, out qpcPos);
-
-                            int samples = (int)(numFrames * 2);
-                            if (samples > capTemp.Length) capTemp = new float[samples];
-
-                            if ((flags & 2) != 0 || pData == IntPtr.Zero)
+                            // Keep virtual loopback clock alive
+                            if (silentKeepAliveClient != null && keepRen != null)
                             {
-                                Array.Clear(capTemp, 0, samples);
+                                uint keepPad;
+                                silentKeepAliveClient.GetCurrentPadding(out keepPad);
+                                if (keepPad < keepBufSize / 2)
+                                {
+                                    uint toFill = keepBufSize - keepPad;
+                                    IntPtr pSil;
+                                    if (keepRen.GetBuffer(toFill, out pSil) == 0)
+                                        keepRen.ReleaseBuffer(toFill, 2);
+                                }
+                            }
+
+                            uint pktFrames;
+                            if (capSvc.GetNextPacketSize(out pktFrames) != 0) break;
+
+                            if (pktFrames == 0)
+                            {
+                                idleMsCount++;
+                                // NEVER inject silence between normal 10ms loopback packets!
+                                // Only top up if loopback has genuinely stalled for >30ms AND DMA is completely empty.
+                                if (idleMsCount > 30)
+                                {
+                                    uint idlePad;
+                                    if (renClient.GetCurrentPadding(out idlePad) != 0) break;
+                                    if (idlePad == 0)
+                                    {
+                                        IntPtr pSil;
+                                        if (renSvc.GetBuffer(initPreFill, out pSil) == 0)
+                                            renSvc.ReleaseBuffer(initPreFill, 2);
+                                    }
+                                    idleMsCount = 0;
+                                }
+
+                                Thread.Sleep(1);
+                                continue;
+                            }
+
+                            idleMsCount = 0;
+
+                            while (pktFrames > 0 && IsRunning && !renderDeviceDirty && IsSystemAudioActive)
+                            {
+                                IntPtr pData;
+                                uint numFrames, flags;
+                                ulong devPos, qpcPos;
+                                if (capSvc.GetBuffer(out pData, out numFrames, out flags, out devPos, out qpcPos) != 0)
+                                    break;
+
+                                int capSamples = (int)(numFrames * (uint)capChannels);
+                                if (capSamples > capTemp.Length) capTemp = new float[capSamples];
+
+                                if ((flags & 2) != 0 || pData == IntPtr.Zero)
+                                    Array.Clear(capTemp, 0, capSamples);
+                                else
+                                    Marshal.Copy(pData, capTemp, 0, capSamples);
+
+                                capSvc.ReleaseBuffer(numFrames);
+
+                                // De-interleave captured frames to stereo
+                                int nIn = (int)numFrames;
+                                if (nIn == 0)
+                                {
+                                    capSvc.GetNextPacketSize(out pktFrames);
+                                    continue;
+                                }
+                                if (nIn > inL.Length) { inL = new float[nIn * 2]; inR = new float[nIn * 2]; }
+
+                                if (capChannels == 2)
+                                {
+                                    for (int i = 0; i < nIn; i++) { inL[i] = capTemp[i * 2]; inR[i] = capTemp[i * 2 + 1]; }
+                                }
+                                else if (capChannels == 1)
+                                {
+                                    for (int i = 0; i < nIn; i++) { inL[i] = capTemp[i]; inR[i] = capTemp[i]; }
+                                }
+                                else
+                                {
+                                    for (int i = 0; i < nIn; i++)
+                                    {
+                                        int b = i * capChannels;
+                                        float c = capChannels >= 3 ? capTemp[b + 2] * 0.707f : 0f;
+                                        inL[i] = capTemp[b] + c;
+                                        inR[i] = capTemp[b + 1] + c;
+                                    }
+                                }
+
+                                uint padding;
+                                if (renClient.GetCurrentPadding(out padding) != 0) break;
+
+                                // Live measured latency (exact DMA padding in ms!)
+                                float curMs = (padding * 1000.0f) / (float)renRate;
+                                MeasuredLatencyMs = MeasuredLatencyMs * 0.85f + curMs * 0.15f;
+
+                                // Bit-exact 1:1 pass-through whenever sample rates match and padding <= 18ms (ZERO resampling artifacts!)
+                                double ratio = (double)capRate / (double)renRate;
+                                if (padding > driftHigh) ratio *= 1.002; // gentle, inaudible catch-up only if >18ms
+
+                                int outFrames;
+                                float[] useL = inL;
+                                float[] useR = inR;
+
+                                if (Math.Abs(ratio - 1.0) < 1e-6 && Math.Abs(fracPhase) < 1e-6)
+                                {
+                                    outFrames = nIn;
+                                    prevL = inL[nIn - 1];
+                                    prevR = inR[nIn - 1];
+                                    havePrev = true;
+                                }
+                                else
+                                {
+                                    // Glitch-free continuous linear resampling across packet boundaries (uses prev sample at index -1)
+                                    if (!havePrev) { prevL = inL[0]; prevR = inR[0]; havePrev = true; }
+                                    int estOut = (int)(nIn / ratio) + 4;
+                                    float[] resL = new float[estOut];
+                                    float[] resR = new float[estOut];
+                                    int o = 0;
+                                    double pos = fracPhase;
+                                    while (pos < nIn - 1 && o < estOut)
+                                    {
+                                        int i0 = (int)Math.Floor(pos);
+                                        float f = (float)(pos - i0);
+                                        float s0L = (i0 < 0) ? prevL : inL[i0];
+                                        float s0R = (i0 < 0) ? prevR : inR[i0];
+                                        float s1L = (i0 + 1 < 0) ? prevL : inL[i0 + 1];
+                                        float s1R = (i0 + 1 < 0) ? prevR : inR[i0 + 1];
+                                        resL[o] = s0L + (s1L - s0L) * f;
+                                        resR[o] = s0R + (s1R - s0R) * f;
+                                        o++;
+                                        pos += ratio;
+                                    }
+                                    fracPhase = pos - nIn; // negative in [-1, 0) so next packet smoothly interpolates from prevL to inL[0]
+                                    prevL = inL[nIn - 1];
+                                    prevR = inR[nIn - 1];
+                                    outFrames = o;
+                                    useL = resL;
+                                    useR = resR;
+                                }
+
+                                // Hard cap protection only on extreme OS sleep spikes (>25ms)
+                                if (padding > driftHardCap)
+                                {
+                                    capSvc.GetNextPacketSize(out pktFrames);
+                                    continue;
+                                }
+
+                                uint availRen = renBufFrames - padding;
+                                int toWrite = Math.Min(outFrames, (int)availRen);
+                                if (toWrite > 0)
+                                {
+                                    ProcessAndWriteDirect(renSvc, useL, useR, toWrite, renRate, renChannels,
+                                        ref delayBufL, ref delayBufR, ref delayWriteIdx, ref smoothPreamp, ref limiterEnv, ref outInterleaved);
+                                }
+
+                                capSvc.GetNextPacketSize(out pktFrames);
+                            }
+                        }
+                        else
+                        {
+                            // Standby / Built-in Test Mode (Footstep Test & 7.1 Surround Test)
+                            uint padding;
+                            if (renClient.GetCurrentPadding(out padding) != 0) break;
+
+                            int targetStandby = (int)(renRate * 0.012); // 12ms
+                            int need = targetStandby - (int)padding;
+                            if (need >= 120)
+                            {
+                                if (IsSyntheticFootstepActive || synthTriggerElapsed < synthTriggerDurationSamples)
+                                {
+                                    ProcessAndWriteDirect(renSvc, null, null, need, renRate, renChannels,
+                                        ref delayBufL, ref delayBufR, ref delayWriteIdx, ref smoothPreamp, ref limiterEnv, ref outInterleaved);
+                                    MeasuredLatencyMs = (padding * 1000.0f) / (float)renRate;
+                                }
+                                else
+                                {
+                                    IntPtr pSil;
+                                    if (renSvc.GetBuffer((uint)need, out pSil) == 0)
+                                        renSvc.ReleaseBuffer((uint)need, 2);
+                                    MeasuredLatencyMs = 0.0f;
+                                }
                             }
                             else
                             {
-                                Marshal.Copy(pData, capTemp, 0, samples);
+                                Thread.Sleep(4);
                             }
-
-                            capSvc.ReleaseBuffer(numFrames);
-
-                            int w = ringWriteFrame;
-                            for (int i = 0; i < (int)numFrames; i++)
-                            {
-                                int idx = (w + i) & RING_MASK;
-                                ringL[idx] = capTemp[i * 2];
-                                ringR[idx] = capTemp[i * 2 + 1];
-                            }
-                            ringWriteFrame = (w + (int)numFrames) & RING_MASK;
-
-                            capSvc.GetNextPacketSize(out pktFrames);
                         }
                     }
                 }
@@ -551,255 +1000,172 @@ namespace AeroSoundStudio
                 {
                     try { if (capClient != null) capClient.Stop(); } catch { }
                     try { if (silentKeepAliveClient != null) silentKeepAliveClient.Stop(); } catch { }
-                }
-            }
-            timeEndPeriod(1);
-        }
-
-        // Thread 2: Clock-Locked Render & Studio DSP Thread to Physical Headphones
-        private void RenderThreadLoop()
-        {
-            timeBeginPeriod(1);
-            float[] delayBufL = new float[512];
-            float[] delayBufR = new float[512];
-            int delayWriteIdx = 0;
-            float smoothPreamp = 3.54f;
-            float limiterEnv = 1.0f;
-            float[] outInterleaved = new float[9600];
-
-            while (IsRunning)
-            {
-                IAudioClient renClient = null;
-                try
-                {
-                    Type t = Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E"));
-                    IMMDeviceEnumerator enumerator = (IMMDeviceEnumerator)Activator.CreateInstance(t);
-                    IMMDevice hpDev;
-                    enumerator.GetDevice(HeadphonesId, out hpDev);
-
-                    Guid iidAudioClient = new Guid("1CB9AD4C-DBFA-4c32-B178-C2F568A703B2");
-                    Guid iidRenderClient = new Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2");
-
-                    object oRen;
-                    hpDev.Activate(ref iidAudioClient, 23, IntPtr.Zero, out oRen);
-                    renClient = (IAudioClient)oRen;
-                    IntPtr pFmtRen;
-                    renClient.GetMixFormat(out pFmtRen);
-                    WAVEFORMATEX fmt = (WAVEFORMATEX)Marshal.PtrToStructure(pFmtRen, typeof(WAVEFORMATEX));
-                    UpdateFilters(fmt.nSamplesPerSec);
-
-                    // 80ms hardware buffer
-                    renClient.Initialize(0, 0, 800000, 0, pFmtRen, IntPtr.Zero);
-                    uint bufferFrames;
-                    renClient.GetBufferSize(out bufferFrames);
-                    object oRenSvc;
-                    renClient.GetService(ref iidRenderClient, out oRenSvc);
-                    IAudioRenderClient renSvc = (IAudioRenderClient)oRenSvc;
-
-                    // Pre-fill 1440 frames (30ms) of silence before starting
-                    IntPtr pPre;
-                    renSvc.GetBuffer(1440, out pPre);
-                    renSvc.ReleaseBuffer(1440, 2);
-                    renClient.Start();
-
-                    bool ringPrimed = false;
-
-                    while (IsRunning)
-                    {
-                        uint padding;
-                        renClient.GetCurrentPadding(out padding);
-
-                        // Target maintaining 1440 frames (30ms) in the headphone DMA buffer
-                        int targetPadding = 1440;
-                        int framesNeeded = targetPadding - (int)padding;
-
-                        if (framesNeeded <= 120)
-                        {
-                            Thread.Sleep(2);
-                            continue;
-                        }
-
-                        if (framesNeeded > 1920) framesNeeded = 1920;
-
-                        int availRing = AvailableRingFrames();
-                        if (IsSystemAudioActive)
-                        {
-                            if (!ringPrimed)
-                            {
-                                if (availRing >= 1440) ringPrimed = true;
-                            }
-                            else if (availRing == 0)
-                            {
-                                ringPrimed = false;
-                            }
-                            // Prevent excess latency drift (>65ms in ring buffer)
-                            if (availRing > 3120)
-                            {
-                                ringReadFrame = (ringWriteFrame - 1680) & RING_MASK;
-                                availRing = 1680;
-                            }
-                        }
-                        else
-                        {
-                            ringPrimed = false;
-                        }
-
-                        int r = ringReadFrame;
-                        float x = PosX * HeadSize;
-                        bool isOffCenter = Math.Abs(x) > 0.06f;
-                        float pan = Math.Max(-1.0f, Math.Min(1.0f, x / 2.2f));
-                        float gainL = pan > 0 ? (1.0f - pan * 0.45f) : 1.0f;
-                        float gainR = pan < 0 ? (1.0f + pan * 0.45f) : 1.0f;
-                        float delayL = (isOffCenter && pan > 0) ? (pan * 22.0f * HeadSize) : 0.0f;
-                        float delayR = (isOffCenter && pan < 0) ? (-pan * 22.0f * HeadSize) : 0.0f;
-                        bool widenStage = (CurrentMode == "cinematic_immersion");
-                        float targetPre = TargetPreampLinear;
-
-                        lock (filterLock)
-                        {
-                            for (int i = 0; i < framesNeeded; i++)
-                            {
-                                float L = 0.0f;
-                                float R = 0.0f;
-
-                                if (ringPrimed && i < availRing)
-                                {
-                                    int idx = (r + i) & RING_MASK;
-                                    L = ringL[idx];
-                                    R = ringR[idx];
-                                }
-
-                                // Mix in Built-in Synthetic Footstep or 7.1 Test Tone if active
-                                if (IsSyntheticFootstepActive)
-                                {
-                                    synthSampleCounter++;
-                                    // Trigger footstep pulse every 21600 samples (450ms)
-                                    int posInBeat = synthSampleCounter % 21600;
-                                    if (posInBeat < 4800)
-                                    {
-                                        double env = Math.Exp(-posInBeat / 950.0);
-                                        double freq = 145.0 * Math.Exp(-posInBeat / 1800.0) + 42.0;
-                                        synthPhase += 2.0 * Math.PI * freq / 48000.0;
-                                        // Add subtle crisp transient click for footstep grit
-                                        double grit = (posInBeat < 400) ? (Math.Sin(posInBeat * 1.7) * 0.35) : 0.0;
-                                        float pulse = (float)((Math.Sin(synthPhase) + grit) * env * 0.55);
-                                        L += pulse;
-                                        R += pulse;
-                                    }
-                                }
-
-                                if (synthTriggerElapsed < synthTriggerDurationSamples)
-                                {
-                                    synthTriggerElapsed++;
-                                    double env = Math.Exp(-synthTriggerElapsed / 4500.0);
-                                    synthPhase += 2.0 * Math.PI * synthTriggerFreq / 48000.0;
-                                    float chime = (float)(Math.Sin(synthPhase) * env * 0.52);
-                                    L += chime;
-                                    R += chime;
-                                }
-
-                                // Smooth Loudness Preamp interpolation (prevents zipper clicks)
-                                smoothPreamp = smoothPreamp * 0.995f + targetPre * 0.005f;
-                                L *= smoothPreamp;
-                                R *= smoothPreamp;
-
-                                // Studio 64-bit Biquad Chain
-                                fltDcBlocker.ProcessStereo(ref L, ref R);
-                                fltSubBass.ProcessStereo(ref L, ref R);
-                                fltMudCut.ProcessStereo(ref L, ref R);
-                                fltHarmanTame.ProcessStereo(ref L, ref R);
-                                fltFootsteps.ProcessStereo(ref L, ref R);
-                                fltPinna.ProcessStereo(ref L, ref R);
-                                fltTrebleAir.ProcessStereo(ref L, ref R);
-
-                                if (widenStage)
-                                {
-                                    float mid = 0.5f * (L + R);
-                                    float side = 0.5f * (L - R) * 1.28f;
-                                    L = mid + side;
-                                    R = mid - side;
-                                }
-
-                                float outL, outR;
-                                if (isOffCenter)
-                                {
-                                    delayBufL[delayWriteIdx] = L;
-                                    delayBufR[delayWriteIdx] = R;
-
-                                    // Fractional-sample linear interpolation for click-free 3D movement
-                                    float readPosL = delayWriteIdx - delayL + 512.0f;
-                                    int idxL0 = ((int)readPosL) & 511;
-                                    int idxL1 = (idxL0 + 1) & 511;
-                                    float fracL = readPosL - (int)readPosL;
-
-                                    float readPosR = delayWriteIdx - delayR + 512.0f;
-                                    int idxR0 = ((int)readPosR) & 511;
-                                    int idxR1 = (idxR0 + 1) & 511;
-                                    float fracR = readPosR - (int)readPosR;
-
-                                    delayWriteIdx = (delayWriteIdx + 1) & 511;
-
-                                    outL = (delayBufL[idxL0] * (1.0f - fracL) + delayBufL[idxL1] * fracL) * gainL;
-                                    outR = (delayBufR[idxR0] * (1.0f - fracR) + delayBufR[idxR1] * fracR) * gainR;
-                                }
-                                else
-                                {
-                                    outL = L;
-                                    outR = R;
-                                }
-
-                                // 2-Stage Studio Loudness Maximizer & Transparent Brickwall Limiter (0.985f ceiling)
-                                float peak = Math.Max(Math.Abs(outL), Math.Abs(outR));
-                                float targetGain = peak > 0.985f ? (0.985f / peak) : 1.0f;
-                                if (targetGain < limiterEnv)
-                                    limiterEnv = targetGain; // Instant brickwall attack on loud peaks
-                                else
-                                    limiterEnv = limiterEnv * 0.9992f + targetGain * 0.0008f; // Smooth musical recovery
-
-                                outInterleaved[i * 2] = outL * limiterEnv;
-                                outInterleaved[i * 2 + 1] = outR * limiterEnv;
-                            }
-                        }
-
-                        if (ringPrimed)
-                        {
-                            int consumed = Math.Min(framesNeeded, availRing);
-                            ringReadFrame = (r + consumed) & RING_MASK;
-                        }
-
-                        UpdateSpectrum(outInterleaved, framesNeeded * 2);
-
-                        IntPtr pOut;
-                        renSvc.GetBuffer((uint)framesNeeded, out pOut);
-                        Marshal.Copy(outInterleaved, 0, pOut, framesNeeded * 2);
-                        renSvc.ReleaseBuffer((uint)framesNeeded, 0);
-                    }
-                }
-                catch
-                {
-                    Thread.Sleep(50);
-                }
-                finally
-                {
                     try { if (renClient != null) renClient.Stop(); } catch { }
                 }
             }
+
+            if (mmHandle != IntPtr.Zero) AvRevertMmThreadCharacteristics(mmHandle);
             timeEndPeriod(1);
         }
 
-        private void UpdateSpectrum(float[] buf, int totalSamples)
+        private void ProcessAndWriteDirect(
+            IAudioRenderClient renSvc, float[] srcL, float[] srcR, int frames, int sampleRate, int renChannels,
+            ref float[] delayBufL, ref float[] delayBufR, ref int delayWriteIdx,
+            ref float smoothPreamp, ref float limiterEnv, ref float[] outInterleaved)
         {
-            if (totalSamples < 72) return;
+            int requiredFloats = frames * renChannels;
+            if (requiredFloats > outInterleaved.Length) outInterleaved = new float[requiredFloats];
+
+            float x = PosX * HeadSize;
+            bool isOffCenter = Math.Abs(x) > 0.06f;
+            float pan = Math.Max(-1.0f, Math.Min(1.0f, x / 2.2f));
+            float gainL = pan > 0 ? (1.0f - pan * 0.45f) : 1.0f;
+            float gainR = pan < 0 ? (1.0f + pan * 0.45f) : 1.0f;
+            float itdScale = (sampleRate / 48000.0f);
+            float delayL = (isOffCenter && pan > 0) ? (pan * 22.0f * HeadSize * itdScale) : 0.0f;
+            float delayR = (isOffCenter && pan < 0) ? (-pan * 22.0f * HeadSize * itdScale) : 0.0f;
+            bool widenStage = (CurrentMode == "cinematic_immersion");
+            float targetPre = TargetPreampLinear;
+
+            lock (filterLock)
+            {
+                for (int i = 0; i < frames; i++)
+                {
+                    float L = (srcL != null) ? srcL[i] : 0.0f;
+                    float R = (srcR != null) ? srcR[i] : 0.0f;
+
+                    if (IsSyntheticFootstepActive)
+                    {
+                        synthSampleCounter++;
+                        int beatSamples = (int)(sampleRate * 0.45);
+                        int posInBeat = synthSampleCounter % beatSamples;
+                        if (posInBeat < sampleRate / 10)
+                        {
+                            double env = Math.Exp(-posInBeat / (sampleRate * 0.02));
+                            double freq = 145.0 * Math.Exp(-posInBeat / (sampleRate * 0.038)) + 42.0;
+                            synthPhase += 2.0 * Math.PI * freq / sampleRate;
+                            double grit = (posInBeat < sampleRate / 120) ? (Math.Sin(posInBeat * 1.7) * 0.35) : 0.0;
+                            float pulse = (float)((Math.Sin(synthPhase) + grit) * env * 0.55);
+                            L += pulse;
+                            R += pulse;
+                        }
+                    }
+
+                    if (synthTriggerElapsed < synthTriggerDurationSamples)
+                    {
+                        synthTriggerElapsed++;
+                        double env = Math.Exp(-synthTriggerElapsed / (sampleRate * 0.095));
+                        synthPhase += 2.0 * Math.PI * synthTriggerFreq / sampleRate;
+                        float chime = (float)(Math.Sin(synthPhase) * env * 0.52);
+                        L += chime;
+                        R += chime;
+                    }
+
+                    smoothPreamp = smoothPreamp * 0.995f + targetPre * 0.005f;
+                    L *= smoothPreamp;
+                    R *= smoothPreamp;
+
+                    // Studio 64-bit Biquad EQ Chain
+                    fltDcBlocker.ProcessStereo(ref L, ref R);
+                    fltSubBass.ProcessStereo(ref L, ref R);
+                    fltMudCut.ProcessStereo(ref L, ref R);
+                    fltHarmanTame.ProcessStereo(ref L, ref R);
+                    fltFootsteps.ProcessStereo(ref L, ref R);
+                    fltPinna.ProcessStereo(ref L, ref R);
+                    fltTrebleAir.ProcessStereo(ref L, ref R);
+
+                    if (widenStage)
+                    {
+                        float mid = 0.5f * (L + R);
+                        float side = 0.5f * (L - R) * 1.28f;
+                        L = mid + side;
+                        R = mid - side;
+                    }
+
+                    float outL, outR;
+                    if (isOffCenter)
+                    {
+                        delayBufL[delayWriteIdx] = L;
+                        delayBufR[delayWriteIdx] = R;
+
+                        float readPosL = delayWriteIdx - delayL + 512.0f;
+                        int idxL0 = ((int)readPosL) & 511;
+                        int idxL1 = (idxL0 + 1) & 511;
+                        float fracL = readPosL - (int)readPosL;
+
+                        float readPosR = delayWriteIdx - delayR + 512.0f;
+                        int idxR0 = ((int)readPosR) & 511;
+                        int idxR1 = (idxR0 + 1) & 511;
+                        float fracR = readPosR - (int)readPosR;
+
+                        delayWriteIdx = (delayWriteIdx + 1) & 511;
+
+                        outL = (delayBufL[idxL0] * (1.0f - fracL) + delayBufL[idxL1] * fracL) * gainL;
+                        outR = (delayBufR[idxR0] * (1.0f - fracR) + delayBufR[idxR1] * fracR) * gainR;
+                    }
+                    else
+                    {
+                        outL = L;
+                        outR = R;
+                    }
+
+                    float peak = Math.Max(Math.Abs(outL), Math.Abs(outR));
+                    float targetGain = peak > 0.98f ? (0.98f / peak) : 1.0f;
+                    if (targetGain < limiterEnv)
+                        limiterEnv = targetGain;
+                    else
+                        limiterEnv = limiterEnv * 0.9995f + targetGain * 0.0005f;
+
+                    float finalL = outL * limiterEnv;
+                    float finalR = outR * limiterEnv;
+
+                    if (renChannels == 2)
+                    {
+                        outInterleaved[i * 2] = finalL;
+                        outInterleaved[i * 2 + 1] = finalR;
+                    }
+                    else if (renChannels == 1)
+                    {
+                        outInterleaved[i] = 0.5f * (finalL + finalR);
+                    }
+                    else
+                    {
+                        int baseIdx = i * renChannels;
+                        outInterleaved[baseIdx] = finalL;
+                        outInterleaved[baseIdx + 1] = finalR;
+                        for (int ch = 2; ch < renChannels; ch++) outInterleaved[baseIdx + ch] = 0f;
+                    }
+                }
+            }
+
+            UpdateSpectrum(outInterleaved, requiredFloats, renChannels);
+
+            IntPtr pOut;
+            if (renSvc.GetBuffer((uint)frames, out pOut) == 0)
+            {
+                Marshal.Copy(outInterleaved, 0, pOut, requiredFloats);
+                renSvc.ReleaseBuffer((uint)frames, 0);
+            }
+        }
+
+        private void UpdateSpectrum(float[] buf, int totalSamples, int channels)
+        {
+            if (totalSamples < 72 || channels < 1) return;
             int numBands = SpectrumBands.Length;
-            int step = Math.Max(2, (totalSamples / 2) / numBands);
+            int totalFrames = totalSamples / channels;
+            int step = Math.Max(1, totalFrames / numBands);
             for (int b = 0; b < numBands; b++)
             {
                 float sum = 0f;
-                int start = (b * step) * 2;
+                int startFrame = b * step;
                 int count = 0;
-                for (int i = start; i < totalSamples - 1 && count < 10; i += 2, count++)
+                for (int f = startFrame; f < totalFrames && count < 8; f++, count++)
                 {
-                    sum += Math.Abs(buf[i]) + Math.Abs(buf[i + 1]);
+                    int idx = f * channels;
+                    float v = Math.Abs(buf[idx]);
+                    if (channels >= 2) v += Math.Abs(buf[idx + 1]);
+                    else v *= 2f;
+                    sum += v;
                 }
                 float avg = count > 0 ? (sum / count) : 0f;
                 int val = (int)Math.Min(255, avg * 360.0f);
@@ -814,7 +1180,7 @@ namespace AeroSoundStudio
 
     #endregion
 
-    #region Standalone Native Desktop Window (Zero Browser / Zero Edge)
+    #region Standalone Native Desktop Window (Universal Headphones & Sub-20ms Telemetry)
 
     public class StudioForm : Form
     {
@@ -824,12 +1190,10 @@ namespace AeroSoundStudio
         // Colors
         private Color colBgDark = Color.FromArgb(9, 13, 22);
         private Color colCard = Color.FromArgb(16, 24, 40);
-        private Color colCardHover = Color.FromArgb(24, 36, 58);
         private Color colCyan = Color.FromArgb(0, 242, 254);
         private Color colGreen = Color.FromArgb(0, 255, 170);
         private Color colPurple = Color.FromArgb(157, 78, 221);
         private Color colPink = Color.FromArgb(255, 51, 102);
-        private Color colText = Color.FromArgb(240, 246, 252);
         private Color colMuted = Color.FromArgb(139, 148, 158);
         private Color colBorder = Color.FromArgb(36, 48, 72);
 
@@ -837,6 +1201,7 @@ namespace AeroSoundStudio
         private Rectangle rectHeader;
         private Rectangle rectCloseBtn;
         private Rectangle rectMinBtn;
+        private Rectangle rectOutputDropdown;
         private Rectangle rectProfileDropdown;
 
         private Rectangle rectLeftCard;
@@ -872,12 +1237,22 @@ namespace AeroSoundStudio
         private float orbitAngle = -(float)(Math.PI / 2.0);
         private string activeChannelLabel = "";
 
-        private string[] profileKeys = { "hyperx_stinger", "hyperx_cloud2", "dt_770", "flat" };
-        private string[] profileNames = {
-            "🎧 HyperX Cloud Stinger (Harman Compensated)",
-            "🎧 HyperX Cloud II / Cloud Core (Tuned)",
-            "🎧 Beyerdynamic DT 770 PRO (Tuned)",
-            "🎧 Studio Flat Reference (Uncompensated)"
+        private HeadphoneProfile[] profiles = new HeadphoneProfile[]
+        {
+            new HeadphoneProfile("universal_balanced", "🎧 Universal — All Headphones (Harman)", 6500f, -1.5f, 2.0f, -2.5f, 0.0f, "Adaptive Harman curve for any headphone"),
+            new HeadphoneProfile("universal_closed", "🎧 Universal — Closed-Back Gaming", 6200f, -2.5f, 2.2f, -3.5f, 0.0f, "Tames closed-cup mud & 6.2kHz sibilance"),
+            new HeadphoneProfile("universal_open", "🎧 Universal — Open-Back Studio", 7000f, -1.0f, 2.0f, -1.5f, 2.0f, "Sub-bass extension & airy imaging"),
+            new HeadphoneProfile("universal_iem", "🎧 Universal — In-Ear / Earbuds (IEM)", 4800f, -2.5f, 2.4f, -2.0f, 0.0f, "Smooths 4.8kHz ear-canal resonance"),
+            new HeadphoneProfile("universal_bt", "🎧 Universal — Bluetooth / Wireless", 6000f, -1.5f, 2.0f, -4.0f, 0.0f, "Cleans bloated mid-bass & adds clarity"),
+            new HeadphoneProfile("hyperx_stinger", "🎧 HyperX Cloud Stinger", 6000f, -4.5f, 2.5f, -3.5f, 0.0f, "6.0kHz sibilance tame & 280Hz mud cut"),
+            new HeadphoneProfile("hyperx_cloud2", "🎧 HyperX Cloud II / Alpha / Core", 7500f, -3.0f, 2.5f, -2.0f, 0.0f, "7.5kHz treble smooth & clear mids"),
+            new HeadphoneProfile("logitech_gpro", "🎧 Logitech G Pro X / G733", 4500f, -2.5f, 2.2f, -2.5f, 0.5f, "Balances 4.5kHz shout & tightens bass"),
+            new HeadphoneProfile("razer_blackshark", "🎧 Razer BlackShark V2 / Kraken", 5800f, -3.5f, 2.2f, -4.0f, 0.0f, "Tames heavy mid-bass & 5.8kHz glare"),
+            new HeadphoneProfile("steelseries_arctis", "🎧 SteelSeries Arctis Nova / Pro", 7000f, -2.0f, 2.2f, -2.0f, 1.0f, "Adds sub-bass weight & smooths 7kHz"),
+            new HeadphoneProfile("dt_770", "🎧 Beyerdynamic DT 770 / 990 PRO", 8500f, -6.0f, 2.8f, -1.0f, 0.0f, "Tames famous 8.5kHz Beyer treble peak"),
+            new HeadphoneProfile("sennheiser_hd", "🎧 Sennheiser HD 560S / 600 / PC38X", 4800f, -1.5f, 2.2f, -1.0f, 2.0f, "Sub-bass lift & neutral studio accuracy"),
+            new HeadphoneProfile("ath_m50x", "🎧 Audio-Technica ATH-M50x", 9000f, -3.5f, 2.4f, -3.0f, 0.0f, "Controls 9kHz sparkle & 280Hz warmth"),
+            new HeadphoneProfile("flat", "🎧 Pure Flat Reference (Bypass EQ)", 6000f, 0.0f, 2.0f, 0.0f, 0.0f, "Zero headphone compensation (direct)")
         };
         private int selectedProfileIdx = 0;
 
@@ -888,8 +1263,8 @@ namespace AeroSoundStudio
 
         public StudioForm()
         {
-            this.Text = "AeroSound 3D Studio - Standalone Native Audio Engine";
-            this.Size = new Size(1140, 730);
+            this.Text = "AeroSound 3D Studio - Ultra-Low-Latency Universal Audio Engine";
+            this.Size = new Size(1180, 740);
             this.StartPosition = FormStartPosition.CenterScreen;
             this.FormBorderStyle = FormBorderStyle.None;
             this.BackColor = colBgDark;
@@ -899,6 +1274,7 @@ namespace AeroSoundStudio
             ComputeLayout();
 
             engine = new NativeAudioEngine();
+            ApplyHeadphoneProfile(0);
             ApplyModePreset(0);
 
             uiTimer = new System.Windows.Forms.Timer();
@@ -909,12 +1285,15 @@ namespace AeroSoundStudio
 
         private void ComputeLayout()
         {
-            rectHeader = new Rectangle(0, 0, Width, 60);
-            rectCloseBtn = new Rectangle(Width - 48, 14, 32, 32);
-            rectMinBtn = new Rectangle(Width - 88, 14, 32, 32);
-            rectProfileDropdown = new Rectangle(355, 13, 360, 34);
+            rectHeader = new Rectangle(0, 0, Width, 62);
+            rectCloseBtn = new Rectangle(Width - 46, 15, 32, 32);
+            rectMinBtn = new Rectangle(Width - 84, 15, 32, 32);
 
-            rectLeftCard = new Rectangle(20, 76, 410, 634);
+            // Header pickers: Output Device (any headphone) + Headphone EQ Profile
+            rectOutputDropdown = new Rectangle(252, 14, 275, 34);
+            rectProfileDropdown = new Rectangle(537, 14, 295, 34);
+
+            rectLeftCard = new Rectangle(20, 78, 415, 642);
             radarCenterX = rectLeftCard.X + rectLeftCard.Width / 2f;
             radarCenterY = rectLeftCard.Y + 188f;
             rectRadar = new Rectangle((int)(radarCenterX - radarMaxRadius), (int)(radarCenterY - radarMaxRadius), (int)(radarMaxRadius * 2), (int)(radarMaxRadius * 2));
@@ -922,27 +1301,27 @@ namespace AeroSoundStudio
             beaconPixelX = radarCenterX;
             beaconPixelY = radarCenterY - radarMaxRadius * 0.65f;
 
-            rectHeadSlider = new Rectangle(rectLeftCard.X + 20, rectLeftCard.Y + 382, rectLeftCard.Width - 40, 44);
+            rectHeadSlider = new Rectangle(rectLeftCard.X + 20, rectLeftCard.Y + 384, rectLeftCard.Width - 40, 44);
 
             int btnW = (rectLeftCard.Width - 56) / 3;
-            rectBtnOrbit = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 440, btnW, 36);
-            rectBtn71 = new Rectangle(rectBtnOrbit.Right + 10, rectLeftCard.Y + 440, btnW, 36);
-            rectBtnCenter = new Rectangle(rectBtn71.Right + 10, rectLeftCard.Y + 440, btnW, 36);
+            rectBtnOrbit = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 442, btnW, 36);
+            rectBtn71 = new Rectangle(rectBtnOrbit.Right + 10, rectLeftCard.Y + 442, btnW, 36);
+            rectBtnCenter = new Rectangle(rectBtn71.Right + 10, rectLeftCard.Y + 442, btnW, 36);
 
-            rectBtnActivate = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 492, rectLeftCard.Width - 36, 52);
-            rectBtnFootstepTest = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 556, rectLeftCard.Width - 36, 42);
+            rectBtnActivate = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 496, rectLeftCard.Width - 36, 52);
+            rectBtnFootstepTest = new Rectangle(rectLeftCard.X + 18, rectLeftCard.Y + 560, rectLeftCard.Width - 36, 42);
 
             int rightX = rectLeftCard.Right + 18;
             int rightW = Width - rightX - 20;
 
-            rectModesCard = new Rectangle(rightX, 76, rightW, 195);
+            rectModesCard = new Rectangle(rightX, 78, rightW, 198);
             int modeW = (rightW - 66) / 4;
             for (int i = 0; i < 4; i++)
             {
                 rectModeBtns[i] = new Rectangle(rightX + 18 + i * (modeW + 10), rectModesCard.Y + 46, modeW, 76);
             }
 
-            rectSlidersCard = new Rectangle(rightX, rectModesCard.Bottom + 16, rightW, 423);
+            rectSlidersCard = new Rectangle(rightX, rectModesCard.Bottom + 16, rightW, 428);
             rectMasterVolumeSlider = new Rectangle(rightX + 18, rectSlidersCard.Y + 44, rightW - 36, 48);
             int slW = (rightW - 56) / 2;
             rectSliders[0] = new Rectangle(rightX + 18, rectSlidersCard.Y + 104, slW, 50);
@@ -950,58 +1329,122 @@ namespace AeroSoundStudio
             rectSliders[2] = new Rectangle(rightX + 18, rectSlidersCard.Y + 166, slW, 50);
             rectSliders[3] = new Rectangle(rightX + 38 + slW, rectSlidersCard.Y + 166, slW, 50);
 
-            rectVisualizer = new Rectangle(rightX + 18, rectSlidersCard.Y + 234, rightW - 36, 168);
+            rectVisualizer = new Rectangle(rightX + 18, rectSlidersCard.Y + 234, rightW - 36, 174);
         }
 
         private void ApplyModePreset(int idx)
         {
             selectedModeIdx = idx;
             engine.CurrentMode = modeKeys[idx];
+            HeadphoneProfile hp = profiles[selectedProfileIdx];
 
             if (idx == 0) // Competitive FPS
             {
-                engine.GainFootsteps = 5.0f;
-                engine.GainSubBass = 1.5f;
-                engine.GainMudCut = -3.5f;
+                engine.GainFootsteps = 5.5f;
+                engine.GainSubBass = 1.0f;
+                engine.GainMudCut = hp.DefaultMudCut;
                 engine.GainTrebleAir = 3.0f;
             }
             else if (idx == 1) // Music & Vocals (Harman Pure)
             {
                 engine.GainFootsteps = 0.0f;
-                engine.GainSubBass = 3.0f;
-                engine.GainMudCut = -3.0f;
-                engine.GainTrebleAir = 2.5f;
+                engine.GainSubBass = 2.5f;
+                engine.GainMudCut = Math.Max(-2.5f, hp.DefaultMudCut);
+                engine.GainTrebleAir = 2.0f;
             }
             else if (idx == 2) // Bass & Action
             {
                 engine.GainFootsteps = 0.0f;
-                engine.GainSubBass = 6.5f;
-                engine.GainMudCut = -3.0f;
+                engine.GainSubBass = 6.0f;
+                engine.GainMudCut = hp.DefaultMudCut;
                 engine.GainTrebleAir = 2.5f;
             }
             else if (idx == 3) // 3D Cinema & RPG
             {
                 engine.GainFootsteps = 1.5f;
                 engine.GainSubBass = 4.5f;
-                engine.GainMudCut = -2.5f;
+                engine.GainMudCut = Math.Max(-2.5f, hp.DefaultMudCut);
                 engine.GainTrebleAir = 4.0f;
             }
 
-            engine.UpdateFilters(48000.0);
+            engine.UpdateFilters(engine.ActiveSampleRate);
         }
 
-        private void CycleHeadphoneProfile()
+        private void ApplyHeadphoneProfile(int idx)
         {
-            selectedProfileIdx = (selectedProfileIdx + 1) % profileKeys.Length;
-            string p = profileKeys[selectedProfileIdx];
-            engine.CurrentProfile = p;
+            if (idx < 0 || idx >= profiles.Length) idx = 0;
+            selectedProfileIdx = idx;
+            HeadphoneProfile hp = profiles[idx];
+            engine.CurrentProfile = hp.Key;
+            engine.FreqHarmanTame = hp.TameFreq;
+            engine.GainHarmanTame = hp.TameGain;
+            engine.QHarmanTame = hp.TameQ;
+            engine.ProfileSubBassOffset = hp.SubBassOffset;
+            engine.GainMudCut = hp.DefaultMudCut;
+            engine.UpdateFilters(engine.ActiveSampleRate);
+        }
 
-            if (p == "hyperx_stinger") { engine.GainHarmanTame = -4.5f; engine.FreqHarmanTame = 6000f; }
-            else if (p == "hyperx_cloud2") { engine.GainHarmanTame = -3.0f; engine.FreqHarmanTame = 7500f; }
-            else if (p == "dt_770") { engine.GainHarmanTame = -6.0f; engine.FreqHarmanTame = 8500f; }
-            else { engine.GainHarmanTame = 0.0f; }
+        private void ShowOutputDeviceMenu()
+        {
+            engine.RefreshAudioDevices(false);
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.BackColor = Color.FromArgb(18, 26, 44);
+            menu.ForeColor = Color.White;
+            menu.ShowImageMargin = false;
 
-            engine.UpdateFilters(48000.0);
+            if (engine.OutputDevices.Count == 0)
+            {
+                ToolStripMenuItem emptyItem = new ToolStripMenuItem("No physical audio devices found");
+                emptyItem.Enabled = false;
+                menu.Items.Add(emptyItem);
+            }
+            else
+            {
+                foreach (AudioDeviceInfo dev in engine.OutputDevices)
+                {
+                    AudioDeviceInfo captured = dev;
+                    string prefix = (captured.Id == engine.OutputDeviceId) ? "✓  " : "     ";
+                    ToolStripMenuItem item = new ToolStripMenuItem(prefix + captured.Name);
+                    item.ForeColor = (captured.Id == engine.OutputDeviceId) ? colGreen : Color.White;
+                    item.Click += (s, ev) => {
+                        engine.SelectOutputDevice(captured.Id, captured.Name);
+                    };
+                    menu.Items.Add(item);
+                }
+            }
+
+            menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem refreshItem = new ToolStripMenuItem("↻  Rescan Connected Headphones / DACs");
+            refreshItem.ForeColor = colCyan;
+            refreshItem.Click += (s, ev) => {
+                engine.RefreshAudioDevices(false);
+            };
+            menu.Items.Add(refreshItem);
+
+            menu.Show(this, new Point(rectOutputDropdown.X, rectOutputDropdown.Bottom + 2));
+        }
+
+        private void ShowHeadphoneProfileMenu()
+        {
+            ContextMenuStrip menu = new ContextMenuStrip();
+            menu.BackColor = Color.FromArgb(18, 26, 44);
+            menu.ForeColor = Color.White;
+            menu.ShowImageMargin = false;
+
+            for (int i = 0; i < profiles.Length; i++)
+            {
+                int idx = i;
+                string prefix = (idx == selectedProfileIdx) ? "✓  " : "     ";
+                ToolStripMenuItem item = new ToolStripMenuItem(prefix + profiles[idx].DisplayName);
+                item.ForeColor = (idx == selectedProfileIdx) ? colCyan : Color.White;
+                item.Click += (s, ev) => {
+                    ApplyHeadphoneProfile(idx);
+                };
+                menu.Items.Add(item);
+                if (idx == 4) menu.Items.Add(new ToolStripSeparator());
+            }
+
+            menu.Show(this, new Point(rectProfileDropdown.X, rectProfileDropdown.Bottom + 2));
         }
 
         private void OnUiTick(object sender, EventArgs e)
@@ -1032,7 +1475,7 @@ namespace AeroSoundStudio
 
             engine.PosX = (dx / radarMaxRadius) * 2.5f;
             engine.PosZ = (dy / radarMaxRadius) * 2.5f;
-            engine.UpdateFilters(48000.0);
+            engine.UpdateFilters(engine.ActiveSampleRate);
         }
 
         private void Start71SurroundSequence()
@@ -1064,16 +1507,22 @@ namespace AeroSoundStudio
             seqThread.Start();
         }
 
+        private string TruncateText(string s, int maxChars)
+        {
+            if (string.IsNullOrEmpty(s) || s.Length <= maxChars) return s;
+            return s.Substring(0, maxChars - 1) + "…";
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             Graphics g = e.Graphics;
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
 
+            using (Font fBold8 = new Font("Segoe UI", 8.5f, FontStyle.Bold))
             using (Font fBold9 = new Font("Segoe UI", 9f, FontStyle.Bold))
             using (Font fBold10 = new Font("Segoe UI", 10f, FontStyle.Bold))
             using (Font fBold11 = new Font("Segoe UI", 11f, FontStyle.Bold))
-            using (Font fBold13 = new Font("Segoe UI", 13f, FontStyle.Bold))
             using (Font fReg9 = new Font("Segoe UI", 9f, FontStyle.Regular))
             using (Font fMono9 = new Font("Consolas", 9.5f, FontStyle.Bold))
             {
@@ -1083,14 +1532,24 @@ namespace AeroSoundStudio
                 using (Pen penBorder = new Pen(colBorder, 1f))
                     g.DrawLine(penBorder, 0, rectHeader.Bottom, Width, rectHeader.Bottom);
 
-                // Badge
-                Rectangle rectBadge = new Rectangle(20, 16, 68, 26);
+                // Badge & Title
+                Rectangle rectBadge = new Rectangle(18, 17, 64, 26);
                 using (LinearGradientBrush brBadge = new LinearGradientBrush(rectBadge, colCyan, colPurple, 35f))
                     g.FillRectangle(brBadge, rectBadge);
-                g.DrawString("DTS 3D", fBold10, Brushes.Black, 27, 19);
-                g.DrawString("AEROSOUND STUDIO  •  NATIVE DESKTOP ENGINE", fBold11, Brushes.White, 98, 19);
+                g.DrawString("DTS 3D", fBold9, Brushes.Black, 26, 21);
+                g.DrawString("AEROSOUND STUDIO", fBold11, Brushes.White, 90, 20);
 
-                // Headphone Selector Box in Header
+                // Output Device Dropdown (Works with ANY connected headphone/DAC/USB/Bluetooth)
+                using (SolidBrush brOut = new SolidBrush(Color.FromArgb(18, 36, 46)))
+                using (Pen penOut = new Pen(Color.FromArgb(100, 0, 255, 170), 1f))
+                {
+                    g.FillRectangle(brOut, rectOutputDropdown);
+                    g.DrawRectangle(penOut, rectOutputDropdown);
+                }
+                using (SolidBrush brGrn = new SolidBrush(colGreen))
+                    g.DrawString("🔊 OUT: " + TruncateText(engine.OutputDeviceName, 26) + " ▾", fBold8, brGrn, rectOutputDropdown.X + 10, rectOutputDropdown.Y + 9);
+
+                // Headphone EQ Profile Dropdown
                 using (SolidBrush brDrop = new SolidBrush(Color.FromArgb(20, 32, 54)))
                 using (Pen penDrop = new Pen(Color.FromArgb(90, 0, 242, 254), 1f))
                 {
@@ -1098,10 +1557,10 @@ namespace AeroSoundStudio
                     g.DrawRectangle(penDrop, rectProfileDropdown);
                 }
                 using (SolidBrush brCyan = new SolidBrush(colCyan))
-                    g.DrawString(profileNames[selectedProfileIdx] + "  ▾", fBold9, brCyan, rectProfileDropdown.X + 12, rectProfileDropdown.Y + 8);
+                    g.DrawString(TruncateText(profiles[selectedProfileIdx].DisplayName, 32) + " ▾", fBold8, brCyan, rectProfileDropdown.X + 10, rectProfileDropdown.Y + 9);
 
-                // Status Pill
-                Rectangle rectStatus = new Rectangle(735, 15, 210, 30);
+                // Live Sub-20ms Latency Status Pill
+                Rectangle rectStatus = new Rectangle(842, 15, 240, 32);
                 Color statusCol = engine.IsSystemAudioActive ? colGreen : colCyan;
                 using (SolidBrush brSt = new SolidBrush(Color.FromArgb(25, statusCol)))
                 using (Pen penSt = new Pen(Color.FromArgb(100, statusCol)))
@@ -1111,9 +1570,12 @@ namespace AeroSoundStudio
                 }
                 using (SolidBrush brDot = new SolidBrush(statusCol))
                 {
-                    g.FillEllipse(brDot, rectStatus.X + 12, rectStatus.Y + 10, 9, 9);
-                    string stText = engine.IsSystemAudioActive ? "SYSTEM AUDIO ENHANCED" : "48 kHz ENGINE READY";
-                    g.DrawString(stText, fBold9, brDot, rectStatus.X + 28, rectStatus.Y + 7);
+                    g.FillEllipse(brDot, rectStatus.X + 10, rectStatus.Y + 11, 9, 9);
+                    string latStr = engine.MeasuredLatencyMs > 0.1f ? string.Format("{0:0.0} ms", engine.MeasuredLatencyMs) : "<12 ms";
+                    string stText = engine.IsSystemAudioActive
+                        ? string.Format("LIVE  •  {0}  •  {1}kHz", latStr, engine.ActiveSampleRate / 1000)
+                        : string.Format("READY • {0} • LOW-LAT", latStr);
+                    g.DrawString(stText, fBold8, brDot, rectStatus.X + 25, rectStatus.Y + 8);
                 }
 
                 // Minimize & Close Buttons
@@ -1128,7 +1590,6 @@ namespace AeroSoundStudio
                 // 2. Left Card: 3D Tactical Spatial Radar
                 DrawCard(g, rectLeftCard, "3D SPATIAL TACTICAL RADAR", "DRAG BEACON", fBold10, fReg9);
 
-                // Radar Circles & Crosshairs
                 using (Pen penRing = new Pen(Color.FromArgb(40, 0, 242, 254), 1f))
                 {
                     float[] rings = { 0.35f, 0.68f, 1.0f };
@@ -1149,7 +1610,6 @@ namespace AeroSoundStudio
                     g.DrawString("R", fBold9, brMuted, rectRadar.Right + 4, radarCenterY - 8);
                 }
 
-                // Center Listener Head
                 using (SolidBrush brHead = new SolidBrush(Color.FromArgb(30, 42, 66)))
                 using (Pen penCyan = new Pen(colCyan, 2f))
                 using (SolidBrush brCyan = new SolidBrush(colCyan))
@@ -1159,14 +1619,12 @@ namespace AeroSoundStudio
                     g.FillRectangle(brCyan, radarCenterX - 21, radarCenterY - 7, 5, 14);
                     g.FillRectangle(brCyan, radarCenterX + 16, radarCenterY - 7, 5, 14);
 
-                    // Dashed line to beacon
                     using (Pen penDash = new Pen(Color.FromArgb(90, 0, 242, 254), 1.5f))
                     {
                         penDash.DashStyle = DashStyle.Dash;
                         g.DrawLine(penDash, radarCenterX, radarCenterY, beaconPixelX, beaconPixelY);
                     }
 
-                    // Glowing Beacon
                     for (int r = 22; r >= 6; r -= 4)
                     {
                         using (SolidBrush brGlow = new SolidBrush(Color.FromArgb(26, 0, 242, 254)))
@@ -1213,8 +1671,8 @@ namespace AeroSoundStudio
                     g.FillRectangle(brAct, rectBtnActivate);
                 }
                 string actLabel = engine.IsSystemAudioActive
-                    ? "🟢 SYSTEM-WIDE AUDIO ENHANCEMENT: ON (CLICK TO STOP)"
-                    : "⚡ ACTIVATE SYSTEM-WIDE AUDIO (GAMES, MUSIC, MOVIES)";
+                    ? "🟢 ULTRA-LOW-LATENCY AUDIO: ON (CLICK TO STOP)"
+                    : "⚡ ACTIVATE ULTRA-LOW-LATENCY AUDIO (<20ms)";
                 SizeF szAct = g.MeasureString(actLabel, fBold10);
                 g.DrawString(actLabel, fBold10, Brushes.Black,
                     rectBtnActivate.X + (rectBtnActivate.Width - szAct.Width) / 2f,
@@ -1226,7 +1684,7 @@ namespace AeroSoundStudio
                     engine.IsSyntheticFootstepActive, colPink, fBold9);
 
                 // 3. Right Top Card: Task Sound Profiles
-                DrawCard(g, rectModesCard, "TASK SOUND PROFILES (1-CLICK SWITCH)", "ACTIVE PRESET", fBold10, fReg9);
+                DrawCard(g, rectModesCard, "TASK SOUND PROFILES (1-CLICK SWITCH)", engine.IsUltraLowLatencyMode ? "IAudioClient3 PRO AUDIO" : "LOW-LATENCY WASAPI", fBold10, fReg9);
                 for (int i = 0; i < 4; i++)
                 {
                     bool active = (selectedModeIdx == i);
@@ -1242,7 +1700,7 @@ namespace AeroSoundStudio
                         g.DrawString(modeSubtitles[i], fReg9, brSub, rm.X + 10, rm.Y + 42);
                 }
 
-                // Active Calibration Banner inside Modes Card
+                // Active Calibration Banner
                 Rectangle rectBanner = new Rectangle(rectModesCard.X + 18, rectModesCard.Bottom - 54, rectModesCard.Width - 36, 40);
                 using (LinearGradientBrush brBan = new LinearGradientBrush(rectBanner, Color.FromArgb(45, 157, 78, 221), Color.FromArgb(25, 0, 242, 254), 0f))
                 using (Pen penBan = new Pen(Color.FromArgb(90, 157, 78, 221), 1f))
@@ -1250,19 +1708,20 @@ namespace AeroSoundStudio
                     g.FillRectangle(brBan, rectBanner);
                     g.DrawRectangle(penBan, rectBanner);
                 }
-                string calInfo = string.Format("ACTIVE TUNING:  +{0:0.0} dB Master Loudness Boost  •  6kHz Sibilance Cut ({1:0.0} dB)  •  100% Endpoint Power",
-                    engine.GainMasterBoostDb, engine.GainHarmanTame);
+                HeadphoneProfile activeHp = profiles[selectedProfileIdx];
+                string calInfo = string.Format("PROFILE: {0}  •  64-Bit DSP  •  Latency: {1:0.0} ms",
+                    activeHp.Description, engine.MeasuredLatencyMs);
                 g.DrawString(calInfo, fBold9, Brushes.White, rectBanner.X + 14, rectBanner.Y + 11);
 
                 // 4. Right Bottom Card: Custom EQ Sliders & 60 FPS Spectrum Visualizer
-                DrawCard(g, rectSlidersCard, "REAL-TIME STUDIO DSP & LOUDNESS MAXIMIZER", "HIGH-POWER OUTPUT ARMED", fBold10, fReg9);
+                DrawCard(g, rectSlidersCard, "REAL-TIME 64-BIT STUDIO DSP & FOOTSTEP ENGINE", "ZERO-CLIPPING LIMITER", fBold10, fReg9);
 
                 int pctLoud = (int)Math.Round(Math.Pow(10.0, engine.GainMasterBoostDb / 20.0) * 100.0);
-                DrawHorizontalSlider(g, rectMasterVolumeSlider, "🔥 Master Volume & Loudness Maximizer Boost (High Power)",
-                    string.Format("+{0:0.0} dB ({1}% Loudness)", engine.GainMasterBoostDb, pctLoud),
+                DrawHorizontalSlider(g, rectMasterVolumeSlider, "🔥 Master Volume & Loudness Maximizer Boost",
+                    string.Format("+{0:0.0} dB ({1}%)", engine.GainMasterBoostDb, pctLoud),
                     engine.GainMasterBoostDb / 18f, fBold9, fMono9);
 
-                DrawHorizontalSlider(g, rectSliders[0], "👟 Footstep & Vocal Clarity (2.4 kHz)", FormatDb(engine.GainFootsteps), (engine.GainFootsteps + 3f) / 13f, fBold9, fMono9);
+                DrawHorizontalSlider(g, rectSliders[0], "👟 Footstep & Transient Clarity (2.4 kHz)", FormatDb(engine.GainFootsteps), (engine.GainFootsteps + 3f) / 13f, fBold9, fMono9);
                 DrawHorizontalSlider(g, rectSliders[1], "🔊 Deep Sub-Bass Punch (65 Hz)", FormatDb(engine.GainSubBass), (engine.GainSubBass + 3f) / 13f, fBold9, fMono9);
                 DrawHorizontalSlider(g, rectSliders[2], "🧹 Low-Mid Mud & Boxiness Cut (280 Hz)", FormatDb(engine.GainMudCut), (engine.GainMudCut + 8f) / 10f, fBold9, fMono9);
                 DrawHorizontalSlider(g, rectSliders[3], "🌐 3D Soundstage Air & Treble (11 kHz)", FormatDb(engine.GainTrebleAir), (engine.GainTrebleAir + 3f) / 11f, fBold9, fMono9);
@@ -1292,7 +1751,6 @@ namespace AeroSoundStudio
                         g.FillRectangle(brBar, rBar);
                     }
 
-                    // Peak hold cap
                     float pkH = (engine.PeakBands[i] / 255f) * (rectVisualizer.Height - 24);
                     if (pkH > 4f)
                     {
@@ -1381,9 +1839,14 @@ namespace AeroSoundStudio
                 this.WindowState = FormWindowState.Minimized;
                 return;
             }
+            if (rectOutputDropdown.Contains(e.Location))
+            {
+                ShowOutputDeviceMenu();
+                return;
+            }
             if (rectProfileDropdown.Contains(e.Location))
             {
-                CycleHeadphoneProfile();
+                ShowHeadphoneProfileMenu();
                 return;
             }
             if (rectHeader.Contains(e.Location))
@@ -1518,7 +1981,7 @@ namespace AeroSoundStudio
             float norm = (float)(mouseX - rectMasterVolumeSlider.X) / rectMasterVolumeSlider.Width;
             norm = Math.Max(0f, Math.Min(1f, norm));
             engine.GainMasterBoostDb = (float)Math.Round((norm * 18.0f) * 2.0f) / 2.0f;
-            engine.UpdateFilters(48000.0);
+            engine.UpdateFilters(engine.ActiveSampleRate);
         }
 
         private void UpdateHeadSliderFromMouse(int mouseX)
@@ -1526,7 +1989,7 @@ namespace AeroSoundStudio
             float norm = (float)(mouseX - rectHeadSlider.X) / rectHeadSlider.Width;
             norm = Math.Max(0f, Math.Min(1f, norm));
             engine.HeadSize = (float)Math.Round((0.75f + norm * 0.60f) * 20f) / 20f;
-            engine.UpdateFilters(48000.0);
+            engine.UpdateFilters(engine.ActiveSampleRate);
         }
 
         private void UpdateSliderFromMouse(int idx, int mouseX)
@@ -1540,7 +2003,7 @@ namespace AeroSoundStudio
             else if (idx == 2) engine.GainMudCut = (float)Math.Round((-8f + norm * 10f) * 2f) / 2f;
             else if (idx == 3) engine.GainTrebleAir = (float)Math.Round((-3f + norm * 11f) * 2f) / 2f;
 
-            engine.UpdateFilters(48000.0);
+            engine.UpdateFilters(engine.ActiveSampleRate);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)
